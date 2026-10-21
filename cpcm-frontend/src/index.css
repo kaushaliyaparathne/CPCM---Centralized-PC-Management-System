@@ -1,0 +1,60 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-cpcm-navy: #14243e;
+  --color-cpcm-blue: #3478f6;
+  --color-cpcm-background: #f4f7fb;
+  --color-cpcm-text: #26354b;
+  --color-cpcm-muted: #78869a;
+  --color-cpcm-border: #e7ecf3;
+  --color-cpcm-green: #15966a;
+  --color-cpcm-red: #dc4545;
+}
+
+:root {
+  font-family: 'Inter', sans-serif;
+  color: #26354b;
+  background: #f4f7fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  font-family: 'Inter', sans-serif;
+  background: #f4f7fb;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+#root {
+  min-height: 100vh;
+  width: 100%;
+}
