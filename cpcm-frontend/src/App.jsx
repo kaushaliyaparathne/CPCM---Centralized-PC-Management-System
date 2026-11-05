@@ -5,78 +5,152 @@ import Topbar from './components/Topbar'
 import Footer from './components/Footer'
 import Sidebar from './components/Sidebar'
 
+import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import PCManagement from './pages/PCManagement'
-import StatusMonitoring from './pages/StatusMonitoring'
-import RemoteShutdown from './pages/RemoteShutdown'
-import SoftwareInstallation from './pages/SoftwareInstallation'
-import FileSharing from './pages/FileSharing'
+import PowerManagement from './pages/PowerManagement'
+import SoftwareDeployment from './pages/SoftwareDeployment'
+import FileDistribution from './pages/FileDistribution'
+import LocationManagement from './pages/LocationManagement'
+import ActivityLogs from './pages/ActivityLogs'
+import SettingsPage from './pages/SettingsPage'
 
-const API_URL = 'http://localhost:5000/api/pcs'
+// Backend API configuration
+const API_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:5000'
+).replace(/\/+$/, '')
 
+const PC_API_URL = `${API_URL}/api/pcs`
+
+// Page titles
 const pageTitles = {
   dashboard: 'Dashboard',
   management: 'PC Management',
-  monitoring: 'Status Monitoring',
-  shutdown: 'Remote Shutdown',
-  software: 'Software Installation',
-  files: 'File Sharing',
+  shutdown: 'Power Management',
+  software: 'Software Deployment',
+  files: 'File Distribution',
+  locations: 'Location Management',
+  logs: 'Activity Logs',
+  settings: 'Settings',
 }
 
+// Mobile navigation
 const mobileMenuItems = [
   { id: 'dashboard', icon: '▦', label: 'Dashboard' },
-  { id: 'management', icon: '▣', label: 'PCs' },
-  { id: 'monitoring', icon: '◉', label: 'Status' },
-  { id: 'shutdown', icon: '⏻', label: 'Shutdown' },
+  { id: 'management', icon: '▣', label: 'PC Management' },
+  { id: 'shutdown', icon: '⏻', label: 'Power' },
   { id: 'software', icon: '⇩', label: 'Software' },
   { id: 'files', icon: '▤', label: 'Files' },
+  { id: 'locations', icon: '⌖', label: 'Locations' },
+  { id: 'logs', icon: '☷', label: 'Activity Logs' },
+  { id: 'settings', icon: '⚙', label: 'Settings' },
 ]
 
+// Handle different backend response formats
+function getPCArray(data) {
+  if (Array.isArray(data)) return data
+  if (Array.isArray(data?.pcs)) return data.pcs
+  if (Array.isArray(data?.data)) return data.data
+
+  throw new Error('The backend returned an unexpected PC list.')
+}
+
 function App() {
+  // Authentication
+  const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [authToken, setAuthToken] = useState('')
+
+  // PC data
   const [pcs, setPcs] = useState([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState('')
+  const [refreshError, setRefreshError] = useState('')
+
+  // Navigation
   const [activePage, setActivePage] = useState('dashboard')
 
-  // Load PC records from the backend
+  // Login
+  const handleLogin = useCallback((user) => {
+    if (!user?.token) {
+      console.error('Login failed: authentication token is missing.')
+      return
+    }
+
+    setAuthToken(user.token)
+    setPcs([])
+    setRefreshError('')
+    setLoading(true)
+    setIsAuthenticated(true)
+    setActivePage('dashboard')
+  }, [])
+
+  // Logout
+  const handleLogout = useCallback(() => {
+    setIsAuthenticated(false)
+    setAuthToken('')
+    setPcs([])
+    setRefreshError('')
+    setActivePage('dashboard')
+    setLoading(true)
+    setRefreshing(false)
+  }, [])
+
+  // Load PCs from the backend
   const loadPCs = useCallback(async () => {
+    if (!authToken || !isAuthenticated) {
+      return false
+    }
+
     setRefreshing(true)
+    setRefreshError('')
 
     try {
-      setError('')
+      const response = await fetch(PC_API_URL, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        cache: 'no-store',
+      })
 
-      const response = await fetch(API_URL)
+      // Keep the current page open if authorization fails.
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          'Session authorization failed. Please check your login token.'
+        )
+      }
 
       if (!response.ok) {
-        throw new Error(`Failed to load PCs (${response.status})`)
+        throw new Error(
+          `Failed to load PCs. HTTP status: ${response.status}`
+        )
       }
 
       const data = await response.json()
+      const pcList = getPCArray(data)
 
-      if (!Array.isArray(data)) {
-        throw new Error('Backend response is not a PC list.')
-      }
-
-      setPcs(data)
-    } catch (err) {
-      setError(
-        err.message === 'Failed to fetch'
-          ? 'Cannot connect to backend. Please check the server.'
-          : err.message || 'Failed to load PC details.'
-      )
+      setPcs(pcList)
+      setRefreshError('')
+      return true
+    } catch (error) {
+      console.error('CPCM PC API request failed:', error)
+      setRefreshError(error.message || 'Could not refresh PC data.')
+      return false
     } finally {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [])
+  }, [authToken, isAuthenticated])
 
-  // Load PCs when the application starts
+  // Load PC data after successful login
   useEffect(() => {
-    loadPCs()
-  }, [loadPCs])
+    if (isAuthenticated && authToken) {
+      loadPCs()
+    }
+  }, [isAuthenticated, authToken, loadPCs])
 
-  // Calculate PC statistics
+  // Dashboard statistics
   const onlineCount = pcs.filter(
     (pc) => String(pc.status || '').toLowerCase() === 'online'
   ).length
@@ -85,21 +159,25 @@ function App() {
     (pc) => String(pc.status || '').toLowerCase() === 'offline'
   ).length
 
-  const unknownCount = pcs.length - onlineCount - offlineCount
-
   const locationCount = new Set(
     pcs
       .map((pc) => String(pc.location || '').trim())
       .filter(Boolean)
   ).size
 
-  // Navigate between pages
-  const handleNavigate = (page) => {
-    setActivePage(page)
-    setError('')
-  }
+  // Navigation
+  const handleNavigate = useCallback((page) => {
+    if (Object.prototype.hasOwnProperty.call(pageTitles, page)) {
+      setActivePage(page)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }, [])
 
-  // Render the selected page
+  const handleViewPCs = useCallback(() => {
+    handleNavigate('management')
+  }, [handleNavigate])
+
+  // Render selected page
   const renderPage = () => {
     switch (activePage) {
       case 'management':
@@ -107,29 +185,62 @@ function App() {
           <PCManagement
             pcs={pcs}
             loading={loading}
+            refreshing={refreshing}
             onRefresh={loadPCs}
-            onError={setError}
-          />
-        )
-
-      case 'monitoring':
-        return (
-          <StatusMonitoring
-            pcs={pcs}
-            onlineCount={onlineCount}
-            offlineCount={offlineCount}
-            unknownCount={unknownCount}
           />
         )
 
       case 'shutdown':
-        return <RemoteShutdown pcs={pcs} />
+        return (
+          <PowerManagement
+            pcs={pcs}
+            authToken={authToken}
+          />
+        )
 
       case 'software':
-        return <SoftwareInstallation pcs={pcs} />
+        return (
+          <SoftwareDeployment
+            pcs={pcs}
+            loading={loading}
+            onRefresh={loadPCs}
+            authToken={authToken}
+          />
+        )
 
       case 'files':
-        return <FileSharing pcs={pcs} />
+        return (
+          <FileDistribution
+            pcs={pcs}
+            authToken={authToken}
+          />
+        )
+
+      case 'locations':
+        return (
+          <LocationManagement
+            pcs={pcs}
+            loading={loading}
+            onRefresh={loadPCs}
+          />
+        )
+
+      case 'logs':
+        return (
+          <ActivityLogs
+            pcs={pcs}
+            loading={loading}
+            onRefresh={loadPCs}
+          />
+        )
+
+      case 'settings':
+        return (
+          <SettingsPage
+            onRefresh={loadPCs}
+            authToken={authToken}
+          />
+        )
 
       case 'dashboard':
       default:
@@ -139,65 +250,60 @@ function App() {
             onlineCount={onlineCount}
             offlineCount={offlineCount}
             locationCount={locationCount}
-            onViewPCs={() => handleNavigate('management')}
+            onViewPCs={handleViewPCs}
           />
         )
     }
   }
 
+  // Display login before authentication
+  if (!isAuthenticated || !authToken) {
+    return <Login onLogin={handleLogin} />
+  }
+
   return (
-    <div className="min-h-screen bg-cpcm-background">
-      {/* Fixed Sidebar - Desktop */}
-      <div className="fixed inset-y-0 left-0 z-40 hidden w-64 lg:block">
+    <div className="min-h-screen bg-cpcm-background text-slate-800">
+
+      {/* Desktop Sidebar */}
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 lg:block">
         <Sidebar
           activePage={activePage}
           onNavigate={handleNavigate}
         />
-      </div>
+      </aside>
 
       {/* Main Content */}
       <main className="flex min-h-screen min-w-0 flex-col pb-20 lg:ml-64 lg:pb-0">
+
         {/* Topbar */}
         <Topbar
-  title={pageTitles[activePage] || 'Dashboard'}
-  onRefresh={loadPCs}
-  refreshing={refreshing}
-  adminName="Administrator"
-/>
+          title={pageTitles[activePage] || 'Dashboard'}
+          onLogout={handleLogout}
+          onRefresh={loadPCs}
+        />
 
         {/* Page Content */}
         <div className="w-full flex-1 p-4 sm:p-6 lg:p-8">
-          {/* Loading */}
+
           {loading && (
             <div
               className="mb-5 flex items-center gap-3 rounded-xl border border-cpcm-border bg-white p-4 text-sm text-cpcm-muted"
               role="status"
             >
-              <span className="h-5 w-5 animate-spin rounded-full border-2 border-cpcm-blue border-t-transparent" />
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
               Loading PC details...
             </div>
           )}
 
-          {/* Error */}
-          {error && (
+          {refreshError && (
             <div
-              className="mb-5 flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 sm:flex-row sm:items-center sm:justify-between"
+              className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
               role="alert"
             >
-              <p>{error}</p>
-
-              <button
-                type="button"
-                onClick={loadPCs}
-                disabled={refreshing}
-                className="shrink-0 self-start rounded-lg bg-red-600 px-4 py-2 font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60 sm:self-auto"
-              >
-                {refreshing ? 'Retrying...' : 'Try again'}
-              </button>
+              {refreshError}
             </div>
           )}
 
-          {/* Selected Page */}
           {renderPage()}
         </div>
 
@@ -207,7 +313,7 @@ function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-50 flex gap-1 overflow-x-auto border-t border-white/10 bg-cpcm-navy p-2 lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 flex gap-1 overflow-x-auto border-t border-white/10 bg-[#0B1220] p-2 lg:hidden"
         aria-label="Mobile navigation"
       >
         {mobileMenuItems.map((item) => {
@@ -219,10 +325,10 @@ function App() {
               type="button"
               onClick={() => handleNavigate(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-center text-[10px] font-medium transition ${
+              className={`flex min-w-[68px] flex-1 flex-col items-center justify-center gap-1 rounded-lg px-2 py-2 text-center text-[10px] font-medium transition ${
                 isActive
-                  ? 'bg-cpcm-blue text-white'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'
               }`}
             >
               <span className="text-lg" aria-hidden="true">

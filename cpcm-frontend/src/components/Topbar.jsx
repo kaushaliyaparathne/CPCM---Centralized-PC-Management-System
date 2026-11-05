@@ -1,66 +1,83 @@
+
+import { useState } from 'react'
+import {
+  LogOut,
+  Bell,
+  ShieldCheck,
+  RefreshCw,
+} from 'lucide-react'
+
 function Topbar({
   title = 'Dashboard',
+  onLogout,
   onRefresh,
-  refreshing = false,
   adminName = 'Administrator',
 }) {
-  return (
-    <header className="sticky top-0 z-30 flex min-h-[76px] w-full items-center justify-between gap-4 border-b border-white/10 bg-cpcm-navy px-4 py-3 text-white shadow-md sm:px-6 lg:px-8">
+  const [isRefreshing, setIsRefreshing] = useState(false)
 
-      {/* Page Title and Subtitle */}
+  const initials = adminName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase()
+
+  const handleRefresh = async () => {
+    if (isRefreshing) return
+
+    setIsRefreshing(true)
+
+    try {
+      if (typeof onRefresh === 'function') {
+        await onRefresh()
+      } else {
+        console.warn('Refresh function was not provided by App.jsx.')
+      }
+    } catch (error) {
+      console.error('Failed to refresh CPCM data:', error)
+    } finally {
+      setIsRefreshing(false)
+    }
+  }
+
+  return (
+    <header className="sticky top-0 z-30 flex min-h-[76px] w-full items-center justify-between gap-3 border-b border-cyan-300/15 bg-gradient-to-r from-slate-950 via-blue-950 to-indigo-950 px-4 py-3 text-white shadow-lg shadow-blue-950/20 backdrop-blur-2xl sm:px-6 lg:px-8">
+      {/* Page Title */}
       <div className="min-w-0 flex-1">
         <h1 className="flex min-w-0 items-center gap-2 text-lg font-bold sm:text-2xl">
-
-          {/* CPCM Branding */}
-          <span className="shrink-0 text-white">
-            C<span className="text-cpcm-blue">P</span>CM
+          <span className="shrink-0 tracking-tight text-white">
+            C<span className="text-cyan-300">P</span>CM
           </span>
 
-          <span className="shrink-0 text-slate-500">/</span>
+          <span className="shrink-0 text-white/30">/</span>
 
-          {/* Current Page */}
-          <span className="truncate text-cpcm-blue">
+          <span className="truncate bg-gradient-to-r from-cyan-300 via-blue-300 to-fuchsia-300 bg-clip-text text-transparent">
             {title}
           </span>
         </h1>
 
-        {/* System Subtitle */}
         <p className="mt-1 truncate text-xs text-slate-300 sm:text-sm">
           Centralized PC Management System
         </p>
       </div>
 
-      {/* Right Side Actions */}
+      {/* Header Actions */}
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-
         {/* Refresh Button */}
         <button
           type="button"
-          onClick={onRefresh}
-          disabled={refreshing || !onRefresh}
-          title="Refresh PC information"
-          aria-label="Refresh PC information"
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/10 px-3 text-sm font-semibold text-white transition hover:bg-cpcm-blue focus:outline-none focus:ring-2 focus:ring-cpcm-blue disabled:cursor-not-allowed disabled:opacity-60 sm:px-4"
+          onClick={handleRefresh}
+          disabled={isRefreshing}
+          aria-label="Refresh system data"
+          title="Refresh system data"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/20 bg-white/[0.07] text-cyan-100 backdrop-blur-lg transition hover:border-cyan-300/50 hover:bg-cyan-300/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-400 disabled:cursor-wait disabled:opacity-70"
         >
-          <svg
-            className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M20 7v5h-5" />
-            <path d="M4 17v-5h5" />
-            <path d="M5.6 9A7 7 0 0 1 18 6l2 6" />
-            <path d="M4 12l2 6a7 7 0 0 0 12.4-3" />
-          </svg>
-
-          <span className="hidden sm:inline">
-            {refreshing ? 'Refreshing...' : 'Refresh'}
-          </span>
+          <RefreshCw
+            size={19}
+            strokeWidth={1.8}
+            className={isRefreshing ? 'animate-spin' : ''}
+          />
         </button>
 
         {/* Notifications */}
@@ -68,54 +85,50 @@ function Topbar({
           type="button"
           aria-label="Notifications"
           title="Notifications"
-          onClick={() =>
+          onClick={() => {
             window.alert(
               'Notifications will be available when alerts are implemented.'
             )
-          }
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/10 text-white transition hover:border-cpcm-blue hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-cpcm-blue"
+          }}
+          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/20 bg-white/[0.07] text-cyan-100 backdrop-blur-lg transition hover:border-cyan-300/50 hover:bg-cyan-300/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-400"
         >
-          <svg
-            className="h-5 w-5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
-            <path d="M10 21h4" />
-          </svg>
+          <Bell size={19} strokeWidth={1.8} />
 
-          {/* Visual indicator only */}
-          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-cpcm-blue ring-2 ring-cpcm-navy" />
+          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-cyan-300 ring-2 ring-blue-950" />
         </button>
 
         {/* Admin Profile */}
-        <div className="flex items-center gap-2 border-l border-white/15 pl-3 sm:gap-3 sm:pl-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-cpcm-blue/40 bg-cpcm-blue/20 text-sm font-bold text-blue-200">
-            {adminName
-              .split(' ')
-              .filter(Boolean)
-              .slice(0, 2)
-              .map((part) => part[0])
-              .join('')
-              .toUpperCase()}
+        <div className="hidden items-center gap-3 border-l border-white/15 pl-3 sm:flex sm:pl-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-cyan-300/40 bg-gradient-to-br from-cyan-400/20 to-blue-500/30 text-sm font-bold text-cyan-200 shadow-sm shadow-cyan-500/10">
+            {initials || 'AD'}
           </div>
 
-          <div className="hidden min-w-0 sm:block">
+          <div className="hidden min-w-0 md:block">
             <p className="max-w-32 truncate text-sm font-semibold text-white">
               {adminName}
             </p>
 
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-300">
+              <ShieldCheck
+                size={12}
+                className="text-emerald-300"
+              />
               System Admin
             </p>
           </div>
         </div>
 
+        {/* Logout */}
+        <button
+          type="button"
+          onClick={onLogout}
+          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 text-sm font-semibold text-rose-200 transition hover:border-rose-400/60 hover:bg-rose-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-rose-400 sm:px-4"
+          aria-label="Logout"
+          title="Logout"
+        >
+          <LogOut size={17} />
+          <span>Logout</span>
+        </button>
       </div>
     </header>
   )
