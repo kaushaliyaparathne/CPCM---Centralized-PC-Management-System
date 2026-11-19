@@ -40,11 +40,22 @@ async function testMeshCommand() {
     console.log('Sending test command...');
 
     const result = await session.run_command(
-      [nodeId],
-      'Write-Output "CPCM_TEST_OK"',
-      { powershell: true },
-      30000
-    );
+  [nodeId],
+  `$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force -Path 'C:\\CPCM' | Out-Null
+New-Item -ItemType Directory -Force -Path 'C:\\CPCM\\CPCM-Shared' | Out-Null
+if (
+    (Test-Path -LiteralPath 'C:\\CPCM' -PathType Container) -and
+    (Test-Path -LiteralPath 'C:\\CPCM\\CPCM-Shared' -PathType Container)
+) {
+    Write-Output 'CPCM_FOLDER_READY'
+}
+else {
+    throw 'CPCM folder creation verification failed.'
+}`,
+  { powershell: true },
+  30000
+);
 
     console.log('\nCOMMAND RESULT:');
     console.dir(result, { depth: null });

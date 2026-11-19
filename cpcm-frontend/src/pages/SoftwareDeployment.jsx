@@ -8,7 +8,6 @@ import {
 } from 'react'
 
 import {
-  Activity,
   AlertCircle,
   Boxes,
   CheckCircle2,
@@ -31,6 +30,8 @@ import {
   XCircle,
 } from 'lucide-react'
 
+import { useAlert } from '../context/AlertContext'
+
 // --------------------------------------------------
 // API configuration
 // --------------------------------------------------
@@ -44,13 +45,95 @@ const PC_API_URL = `${API_URL}/api/pcs`
 
 const HISTORY_POLL_INTERVAL = 3000
 
+const EMPTY_LIST = []
+
 const EMPTY_FORM = {
   software_name: '',
   version: '',
   description: '',
-  install_command: '',
-  silent_args: '',
   installer: null,
+}
+
+// --------------------------------------------------
+// COMMON CPCM DESIGN
+// --------------------------------------------------
+
+const commonCard =
+  'overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800'
+
+const brandIconBox =
+  'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'
+
+const inputClass =
+  'w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-blue-500/20'
+
+const primaryButtonClass =
+  'inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-slate-800'
+
+const secondaryButtonClass =
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+
+const smallButton =
+  'inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50'
+
+const smallBlue = `${smallButton} border-blue-200 bg-white text-blue-700 hover:bg-blue-50 dark:border-blue-500/30 dark:bg-transparent dark:text-blue-300 dark:hover:bg-blue-500/10`
+
+const smallRose = `${smallButton} border-rose-200 bg-white text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-transparent dark:text-rose-300 dark:hover:bg-rose-500/10`
+
+const smallGreen = `${smallButton} border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700`
+
+const theadClass =
+  'bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400'
+
+const tbodyClass = 'divide-y divide-slate-100 dark:divide-slate-700'
+
+const thClass = 'px-5 py-4 font-semibold'
+
+const statStyles = {
+  blue: {
+    card: 'border-blue-100 bg-blue-50 dark:border-blue-500/20 dark:bg-blue-500/10',
+    icon: 'bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    text: 'text-blue-700 dark:text-blue-300',
+    bar: 'bg-blue-500',
+    track: 'bg-blue-100 dark:bg-blue-500/20',
+  },
+  green: {
+    card: 'border-emerald-100 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10',
+    icon: 'bg-white text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    text: 'text-emerald-700 dark:text-emerald-300',
+    bar: 'bg-emerald-500',
+    track: 'bg-emerald-100 dark:bg-emerald-500/20',
+  },
+  amber: {
+    card: 'border-amber-100 bg-amber-50 dark:border-amber-500/20 dark:bg-amber-500/10',
+    icon: 'bg-white text-amber-600 dark:bg-amber-500/20 dark:text-amber-300',
+    text: 'text-amber-700 dark:text-amber-300',
+    bar: 'bg-amber-500',
+    track: 'bg-amber-100 dark:bg-amber-500/20',
+  },
+  violet: {
+    card: 'border-violet-100 bg-violet-50 dark:border-violet-500/20 dark:bg-violet-500/10',
+    icon: 'bg-white text-violet-600 dark:bg-violet-500/20 dark:text-violet-300',
+    text: 'text-violet-700 dark:text-violet-300',
+    bar: 'bg-violet-500',
+    track: 'bg-violet-100 dark:bg-violet-500/20',
+  },
+  red: {
+    card: 'border-rose-100 bg-rose-50 dark:border-rose-500/20 dark:bg-rose-500/10',
+    icon: 'bg-white text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    text: 'text-rose-700 dark:text-rose-300',
+    bar: 'bg-rose-500',
+    track: 'bg-rose-100 dark:bg-rose-500/20',
+  },
+}
+
+const badgeStyles = {
+  green:
+    'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400',
+  red: 'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400',
+  blue: 'border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300',
+  amber:
+    'border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400',
 }
 
 // --------------------------------------------------
@@ -67,9 +150,11 @@ async function readResponse(response) {
   }
 
   if (!response.ok || data.success === false) {
-    throw new Error(
-      data.message || `Request failed. HTTP ${response.status}`
+    const error = new Error(
+      data.message || `Request failed. HTTP ${response.status}`,
     )
+    error.status = response.status
+    throw error
   }
 
   return data
@@ -126,10 +211,10 @@ function isFailed(status) {
 }
 
 function getStatusClass(status) {
-  if (isSuccess(status)) return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-  if (isFailed(status)) return 'bg-red-50 text-red-700 ring-red-200'
-  if (isInstalling(status)) return 'bg-blue-50 text-blue-700 ring-blue-200'
-  return 'bg-amber-50 text-amber-700 ring-amber-200'
+  if (isSuccess(status)) return badgeStyles.green
+  if (isFailed(status)) return badgeStyles.red
+  if (isInstalling(status)) return badgeStyles.blue
+  return badgeStyles.amber
 }
 
 function getStatusLabel(status) {
@@ -141,6 +226,27 @@ function getStatusLabel(status) {
 
 function getPCName(pc) {
   return pc.pc_name || pc.name || `PC ${pc.id}`
+}
+
+// Normalize PC status consistently
+function normalizePCStatus(status) {
+  return String(status || 'unknown')
+    .trim()
+    .toLowerCase()
+}
+
+function getPCIconStyle(status) {
+  const normalizedStatus = normalizePCStatus(status)
+
+  if (normalizedStatus === 'online') {
+    return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+  }
+
+  if (normalizedStatus === 'offline') {
+    return 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400'
+  }
+
+  return 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
 }
 
 function getTargetId(item) {
@@ -159,9 +265,12 @@ function getInstallerType(filename) {
   return '—'
 }
 
-function defaultSilentArgs(type) {
+function defaultSilentArgs(extension) {
+  const type = String(extension || '').toUpperCase()
+
   if (type === 'MSI') return '/qn /norestart'
   if (type === 'EXE') return '/S'
+
   return ''
 }
 
@@ -173,20 +282,24 @@ function displayFilename(filename) {
 // Small presentational components
 // --------------------------------------------------
 
-function SectionHeader({ icon: Icon, step, title, subtitle, right }) {
+function SectionHeader({ icon: Icon, title, subtitle, right }) {
   return (
-    <div className="flex flex-col justify-between gap-3 border-b border-slate-100 px-6 py-5 sm:flex-row sm:items-center">
-      <div className="flex items-start gap-4">
-        <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-600/20">
-          <Icon size={21} />
-          <span className="absolute -bottom-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[10px] font-bold text-blue-700 shadow ring-1 ring-slate-200">
-            {step}
-          </span>
+    <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 lg:flex-row lg:items-center lg:justify-between dark:border-slate-700">
+      <div className="flex items-center gap-3">
+        <div
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+        >
+          <Icon size={22} strokeWidth={1.9} />
         </div>
 
         <div>
-          <h2 className="text-lg font-semibold text-slate-800">{title}</h2>
-          <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>
+          <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {title}
+          </h2>
+
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            {subtitle}
+          </p>
         </div>
       </div>
 
@@ -195,52 +308,113 @@ function SectionHeader({ icon: Icon, step, title, subtitle, right }) {
   )
 }
 
-function StatCard({ label, value, hint, icon: Icon, tone }) {
-  const tones = {
-    blue: 'from-blue-600 to-indigo-600 shadow-blue-600/25',
-    green: 'from-emerald-500 to-teal-600 shadow-emerald-600/25',
-    amber: 'from-amber-500 to-orange-500 shadow-amber-600/25',
-    violet: 'from-violet-600 to-fuchsia-600 shadow-violet-600/25',
-  }
+function SearchBox({ value, onChange, placeholder }) {
+  return (
+    <div className="relative w-full lg:w-64">
+      <Search
+        size={17}
+        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+      />
+
+      <input
+        type="search"
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        className={`${inputClass} pl-10`}
+      />
+    </div>
+  )
+}
+
+function EmptyState({ icon: Icon, title, text }) {
+  return (
+    <div className="px-5 py-12 text-center">
+      <div
+        className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl ${brandIconBox}`}
+      >
+        <Icon size={27} strokeWidth={1.8} />
+      </div>
+
+      <p className="font-semibold text-slate-800 dark:text-slate-200">
+        {title}
+      </p>
+
+      {text && (
+        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500 dark:text-slate-400">
+          {text}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function StatCard({ label, value, hint, icon: Icon, tone, share }) {
+  const styles = statStyles[tone]
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-sm font-medium text-slate-500">{label}</p>
-          <p className="mt-2 text-3xl font-bold tracking-tight text-slate-800">
+    <article className={`rounded-xl border p-5 ${styles.card}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className={`text-sm font-medium ${styles.text}`}>{label}</p>
+
+          <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {value}
           </p>
-          <p className="mt-1 text-xs text-slate-400">{hint}</p>
         </div>
 
-        <div
-          className={`flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-lg ${tones[tone]}`}
+        <span
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${styles.icon}`}
         >
-          <Icon size={22} />
-        </div>
+          <Icon size={22} strokeWidth={1.9} />
+        </span>
       </div>
-    </div>
+
+      <div className="mt-4">
+        <div
+          className={`h-1.5 w-full overflow-hidden rounded-full ${styles.track}`}
+          role="progressbar"
+          aria-valuenow={share}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${label} share`}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-500 ${styles.bar}`}
+            style={{ width: `${share}%` }}
+          />
+        </div>
+
+        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+          {hint}
+        </p>
+      </div>
+    </article>
   )
 }
 
 function FilterTabs({ options, value, onChange }) {
   return (
-    <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+    <div className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60">
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
           onClick={() => onChange(option.value)}
-          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+          aria-pressed={value === option.value}
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
             value === option.value
-              ? 'bg-white text-blue-700 shadow-sm'
-              : 'text-slate-500 hover:text-slate-700'
+              ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300'
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
           }`}
         >
           {option.label}
+
           {option.count !== undefined && (
-            <span className="ml-1.5 text-slate-400">{option.count}</span>
+            <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+              {option.count}
+            </span>
           )}
         </button>
       ))}
@@ -251,31 +425,108 @@ function FilterTabs({ options, value, onChange }) {
 function StatusBadge({ status }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${getStatusClass(
-        status
+      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${getStatusClass(
+        status,
       )}`}
     >
-      {isInstalling(status) && (
+      {isInstalling(status) ? (
         <LoaderCircle size={12} className="animate-spin" />
+      ) : (
+        <span className="h-2 w-2 rounded-full bg-current opacity-70" />
       )}
       {getStatusLabel(status)}
     </span>
   )
 }
 
-const inputClass =
-  'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100'
+// PC status badge with normalized status
+function PCStatusBadge({ status }) {
+  const normalizedStatus = normalizePCStatus(status)
+
+  const isOnline = normalizedStatus === 'online'
+  const isOffline = normalizedStatus === 'offline'
+
+  const style = isOnline
+    ? badgeStyles.green
+    : isOffline
+      ? badgeStyles.red
+      : badgeStyles.amber
+
+  const label = isOnline
+    ? 'Online'
+    : isOffline
+      ? 'Offline'
+      : 'Unknown'
+
+  return (
+    <span
+      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${style}`}
+    >
+      <span className="h-2 w-2 rounded-full bg-current opacity-70" />
+      {label}
+    </span>
+  )
+}
+
+function Field({ label, children }) {
+  return (
+    <div>
+      <label className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200">
+        {label}
+      </label>
+      {children}
+    </div>
+  )
+}
+
+function Alert({ type, children, onClose }) {
+  const isError = type === 'error'
+
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
+        isError
+          ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+      }`}
+    >
+      {isError ? (
+        <AlertCircle size={19} className="mt-0.5 shrink-0" />
+      ) : (
+        <CheckCircle2 size={19} className="mt-0.5 shrink-0" />
+      )}
+
+      <span className="flex-1">{children}</span>
+
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={isError ? 'Close error' : 'Close success message'}
+        className={`rounded p-1 ${
+          isError
+            ? 'hover:bg-rose-100 dark:hover:bg-rose-500/20'
+            : 'hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
+        }`}
+      >
+        <X size={17} />
+      </button>
+    </div>
+  )
+}
 
 // --------------------------------------------------
 // Main component
 // --------------------------------------------------
 
 function SoftwareDeployment({
-  pcs: suppliedPCs = [],
+  pcs: suppliedPCs = EMPTY_LIST,
   loading: pcsLoading = false,
   onRefresh,
   authToken = '',
 }) {
+  const { showAlert, showConfirm } = useAlert()
+
   // Data
   const [approvedPackages, setApprovedPackages] = useState([])
   const [pendingPackages, setPendingPackages] = useState([])
@@ -319,6 +570,11 @@ function SoftwareDeployment({
   const [histSearch, setHistSearch] = useState('')
 
   const historyLoadingRef = useRef(false)
+  const historyTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => window.clearTimeout(historyTimerRef.current)
+  }, [])
 
   // --------------------------------------------------
   // Auth headers
@@ -347,8 +603,8 @@ function SoftwareDeployment({
 
     setApprovedPackages(
       list.filter(
-        (item) => item.approved === undefined || Number(item.approved) === 1
-      )
+        (item) => item.approved === undefined || Number(item.approved) === 1,
+      ),
     )
   }, [getAuthHeaders])
 
@@ -416,13 +672,7 @@ function SoftwareDeployment({
       setPageLoading(false)
       setRefreshing(false)
     }
-  }, [
-    authToken,
-    loadPackages,
-    loadPendingPackages,
-    loadRequests,
-    loadPCList,
-  ])
+  }, [authToken, loadPackages, loadPendingPackages, loadRequests, loadPCList])
 
   useEffect(() => {
     loadAll()
@@ -434,7 +684,6 @@ function SoftwareDeployment({
     }
   }, [suppliedPCs])
 
-  // Drop selected PC ids that no longer exist.
   useEffect(() => {
     if (pcs.length === 0) return
 
@@ -446,12 +695,11 @@ function SoftwareDeployment({
     })
   }, [pcs])
 
-  // Clear selected software if it was deleted.
   useEffect(() => {
     if (!selectedSoftware) return
 
     const exists = approvedPackages.some(
-      (item) => String(item.id) === String(selectedSoftware)
+      (item) => String(item.id) === String(selectedSoftware),
     )
 
     if (!exists) setSelectedSoftware('')
@@ -462,9 +710,11 @@ function SoftwareDeployment({
   // --------------------------------------------------
 
   const selectedSoftwarePackage = useMemo(() => {
-    return approvedPackages.find(
-      (item) => String(item.id) === String(selectedSoftware)
-    ) || null
+    return (
+      approvedPackages.find(
+        (item) => String(item.id) === String(selectedSoftware),
+      ) || null
+    )
   }, [approvedPackages, selectedSoftware])
 
   const handleSelectSoftware = (item) => {
@@ -482,7 +732,7 @@ function SoftwareDeployment({
   }
 
   // --------------------------------------------------
-  // Live history refresh while installations are running
+  // Live history refresh
   // --------------------------------------------------
 
   const refreshHistorySafely = useCallback(async () => {
@@ -500,7 +750,7 @@ function SoftwareDeployment({
   }, [loadRequests])
 
   const hasActiveInstallation = requests.some((item) =>
-    isInProgress(item.status)
+    isInProgress(item.status),
   )
 
   useEffect(() => {
@@ -508,7 +758,7 @@ function SoftwareDeployment({
 
     const timer = window.setInterval(
       refreshHistorySafely,
-      HISTORY_POLL_INTERVAL
+      HISTORY_POLL_INTERVAL,
     )
 
     return () => window.clearInterval(timer)
@@ -561,14 +811,7 @@ function SoftwareDeployment({
     }
 
     setError('')
-
-    setForm((previous) => ({
-      ...previous,
-      installer: file,
-      silent_args:
-        previous.silent_args ||
-        defaultSilentArgs(extension.toUpperCase()),
-    }))
+    setForm((previous) => ({ ...previous, installer: file }))
   }
 
   const clearInstaller = () => {
@@ -609,13 +852,14 @@ function SoftwareDeployment({
       return
     }
 
+    const extension = form.installer.name.split('.').pop()?.toLowerCase()
+
     const formData = new FormData()
 
     formData.append('software_name', form.software_name.trim())
     formData.append('version', form.version.trim())
     formData.append('description', form.description.trim())
-    formData.append('install_command', form.install_command.trim())
-    formData.append('silent_args', form.silent_args.trim())
+    formData.append('silent_args', defaultSilentArgs(extension))
     formData.append('installer', form.installer)
 
     setUploading(true)
@@ -631,7 +875,7 @@ function SoftwareDeployment({
 
       setSuccess(
         data.message ||
-          'Software uploaded successfully. Waiting for admin approval.'
+          'Software uploaded successfully. Waiting for admin approval.',
       )
 
       closeUploadForm()
@@ -647,13 +891,21 @@ function SoftwareDeployment({
   }
 
   // --------------------------------------------------
-  // Package actions: approve / reject / delete / edit
+  // Approve software
   // --------------------------------------------------
 
   const handleApprove = async (packageId) => {
-    if (!window.confirm('Are you sure you want to approve this software?')) {
-      return
-    }
+    const confirmed = await showConfirm({
+      title: 'Approve Software?',
+      message:
+        'Are you sure you want to approve this software package?\n\n' +
+        'After approval, this package will be available for deployment.',
+      confirmText: 'Approve',
+      cancelText: 'Cancel',
+      danger: false,
+    })
+
+    if (!confirmed) return
 
     setProcessingId(packageId)
     setError('')
@@ -662,7 +914,7 @@ function SoftwareDeployment({
     try {
       const response = await fetch(
         `${SOFTWARE_API_URL}/packages/${packageId}/approve`,
-        { method: 'PUT', headers: getAuthHeaders() }
+        { method: 'PUT', headers: getAuthHeaders() },
       )
 
       const data = await readResponse(response)
@@ -678,14 +930,22 @@ function SoftwareDeployment({
     }
   }
 
+  // --------------------------------------------------
+  // Reject software
+  // --------------------------------------------------
+
   const handleReject = async (packageId) => {
-    if (
-      !window.confirm(
-        'Are you sure you want to reject and delete this software package?'
-      )
-    ) {
-      return
-    }
+    const confirmed = await showConfirm({
+      title: 'Reject Software?',
+      message:
+        'Are you sure you want to reject and delete this software package?\n\n' +
+        'This action cannot be undone.',
+      confirmText: 'Reject',
+      cancelText: 'Cancel',
+      danger: true,
+    })
+
+    if (!confirmed) return
 
     setProcessingId(packageId)
     setError('')
@@ -694,7 +954,7 @@ function SoftwareDeployment({
     try {
       const response = await fetch(
         `${SOFTWARE_API_URL}/packages/${packageId}/reject`,
-        { method: 'DELETE', headers: getAuthHeaders() }
+        { method: 'DELETE', headers: getAuthHeaders() },
       )
 
       const data = await readResponse(response)
@@ -710,14 +970,22 @@ function SoftwareDeployment({
     }
   }
 
+  // --------------------------------------------------
+  // Delete approved package
+  // --------------------------------------------------
+
   const handleDeletePackage = async (packageId) => {
-    if (
-      !window.confirm(
-        'Are you sure you want to delete this approved software package?'
-      )
-    ) {
-      return
-    }
+    const confirmed = await showConfirm({
+      title: 'Delete Software Package?',
+      message:
+        'Are you sure you want to delete this approved software package?\n\n' +
+        'The package will no longer be available for deployment.',
+      confirmText: 'Delete Package',
+      cancelText: 'Cancel',
+      danger: true,
+    })
+
+    if (!confirmed) return
 
     setDeletingPackageId(packageId)
     setError('')
@@ -726,7 +994,7 @@ function SoftwareDeployment({
     try {
       const response = await fetch(
         `${SOFTWARE_API_URL}/packages/${packageId}`,
-        { method: 'DELETE', headers: getAuthHeaders() }
+        { method: 'DELETE', headers: getAuthHeaders() },
       )
 
       const data = await readResponse(response)
@@ -734,7 +1002,7 @@ function SoftwareDeployment({
       setSuccess(data.message || 'Software package deleted successfully.')
 
       setApprovedPackages((previous) =>
-        previous.filter((item) => String(item.id) !== String(packageId))
+        previous.filter((item) => String(item.id) !== String(packageId)),
       )
 
       await loadPackages()
@@ -746,6 +1014,10 @@ function SoftwareDeployment({
     }
   }
 
+  // --------------------------------------------------
+  // Edit software
+  // --------------------------------------------------
+
   const openEdit = (item) => {
     setEditing(item)
 
@@ -753,8 +1025,6 @@ function SoftwareDeployment({
       software_name: item.software_name || '',
       version: item.version || '',
       description: item.description || '',
-      install_command: item.install_command || '',
-      silent_args: item.silent_args || '',
       installer: null,
     })
   }
@@ -791,10 +1061,8 @@ function SoftwareDeployment({
             software_name: editForm.software_name.trim(),
             version: editForm.version.trim(),
             description: editForm.description.trim(),
-            install_command: editForm.install_command.trim(),
-            silent_args: editForm.silent_args.trim(),
           }),
-        }
+        },
       )
 
       const data = await readResponse(response)
@@ -816,15 +1084,8 @@ function SoftwareDeployment({
   // --------------------------------------------------
 
   const allPackages = useMemo(() => {
-    const pending = pendingPackages.map((item) => ({
-      ...item,
-      approved: 0,
-    }))
-
-    const approved = approvedPackages.map((item) => ({
-      ...item,
-      approved: 1,
-    }))
+    const pending = pendingPackages.map((item) => ({ ...item, approved: 0 }))
+    const approved = approvedPackages.map((item) => ({ ...item, approved: 1 }))
 
     return [...pending, ...approved]
   }, [pendingPackages, approvedPackages])
@@ -855,13 +1116,12 @@ function SoftwareDeployment({
 
     if (!search) return pcs
 
-    return pcs.filter((pc) => {
-      return (
+    return pcs.filter(
+      (pc) =>
         getPCName(pc).toLowerCase().includes(search) ||
         String(pc.ip_address || '').toLowerCase().includes(search) ||
-        String(pc.location || '').toLowerCase().includes(search)
-      )
-    })
+        String(pc.location || '').toLowerCase().includes(search),
+    )
   }, [pcs, pcSearch])
 
   const allVisibleSelected =
@@ -874,7 +1134,7 @@ function SoftwareDeployment({
     setSelectedPCs((previous) =>
       previous.includes(normalizedId)
         ? previous.filter((id) => id !== normalizedId)
-        : [...previous, normalizedId]
+        : [...previous, normalizedId],
     )
   }
 
@@ -883,7 +1143,7 @@ function SoftwareDeployment({
 
     if (allVisibleSelected) {
       setSelectedPCs((previous) =>
-        previous.filter((id) => !visibleIds.includes(id))
+        previous.filter((id) => !visibleIds.includes(id)),
       )
     } else {
       setSelectedPCs((previous) => [...new Set([...previous, ...visibleIds])])
@@ -891,7 +1151,7 @@ function SoftwareDeployment({
   }
 
   // --------------------------------------------------
-  // Deploy
+  // Deploy software
   // --------------------------------------------------
 
   const handleDeploy = async () => {
@@ -914,7 +1174,7 @@ function SoftwareDeployment({
     }
 
     const selectedPackage = approvedPackages.find(
-      (item) => String(item.id) === String(selectedSoftware)
+      (item) => String(item.id) === String(selectedSoftware),
     )
 
     if (!selectedPackage) {
@@ -922,13 +1182,17 @@ function SoftwareDeployment({
       return
     }
 
-    if (
-      !window.confirm(
-        `Send ${selectedPackage.software_name} to ${selectedPCs.length} selected PC(s)?`
-      )
-    ) {
-      return
-    }
+    const confirmed = await showConfirm({
+      title: 'Confirm Software Deployment',
+      message:
+        `Send ${selectedPackage.software_name} to ${selectedPCs.length} selected PC(s)?\n\n` +
+        'The installation request will be submitted to the selected computers.',
+      confirmText: 'Start Deployment',
+      cancelText: 'Cancel',
+      danger: false,
+    })
+
+    if (!confirmed) return
 
     setDeploying(true)
 
@@ -949,14 +1213,15 @@ function SoftwareDeployment({
 
       setSuccess(
         data.message ||
-          `Installation request submitted for ${selectedPCs.length} PC(s).`
+          `Installation request submitted for ${selectedPCs.length} PC(s).`,
       )
 
       setSelectedPCs([])
 
       await loadRequests()
 
-      window.setTimeout(refreshHistorySafely, 1500)
+      window.clearTimeout(historyTimerRef.current)
+      historyTimerRef.current = window.setTimeout(refreshHistorySafely, 1500)
     } catch (err) {
       console.error('Software deployment error:', err)
       setError(err.message || 'Software deployment request failed.')
@@ -975,13 +1240,17 @@ function SoftwareDeployment({
       return
     }
 
-    if (
-      !window.confirm(
-        'Are you sure you want to delete this installation history record?'
-      )
-    ) {
-      return
-    }
+    const confirmed = await showConfirm({
+      title: 'Delete Installation History?',
+      message:
+        'Are you sure you want to delete this installation history record?\n\n' +
+        'This action cannot be undone.',
+      confirmText: 'Delete History',
+      cancelText: 'Cancel',
+      danger: true,
+    })
+
+    if (!confirmed) return
 
     setDeletingHistoryId(targetId)
     setError('')
@@ -990,7 +1259,10 @@ function SoftwareDeployment({
     try {
       const response = await fetch(
         `${SOFTWARE_API_URL}/requests/${targetId}`,
-        { method: 'DELETE', headers: getAuthHeaders() }
+        {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+        },
       )
 
       const data = await readResponse(response)
@@ -999,8 +1271,8 @@ function SoftwareDeployment({
 
       setRequests((previous) =>
         previous.filter(
-          (item) => String(getTargetId(item)) !== String(targetId)
-        )
+          (item) => String(getTargetId(item)) !== String(targetId),
+        ),
       )
 
       await loadRequests()
@@ -1017,7 +1289,7 @@ function SoftwareDeployment({
   // --------------------------------------------------
 
   const onlinePCCount = pcs.filter(
-    (pc) => String(pc.status || '').toLowerCase() === 'online'
+    (pc) => normalizePCStatus(pc.status) === 'online',
   ).length
 
   const statusCounts = {
@@ -1027,9 +1299,15 @@ function SoftwareDeployment({
     failed: requests.filter((item) => isFailed(item.status)).length,
   }
 
-  const liveInstallations = requests.filter((item) =>
-    isInProgress(item.status)
-  )
+  const totalPackages = allPackages.length
+
+  const packagePercent = (value) =>
+    totalPackages > 0 ? Math.round((value / totalPackages) * 100) : 0
+
+  const successPercent =
+    requests.length > 0
+      ? Math.round((statusCounts.success / requests.length) * 100)
+      : 0
 
   const visibleHistory = useMemo(() => {
     const search = histSearch.toLowerCase().trim()
@@ -1056,8 +1334,8 @@ function SoftwareDeployment({
 
   if (pageLoading) {
     return (
-      <div className="flex min-h-[300px] items-center justify-center">
-        <div className="flex items-center gap-3 text-sm text-slate-500">
+      <div className="flex min-h-[300px] items-center justify-center bg-slate-50 dark:bg-slate-900">
+        <div className="flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
           <LoaderCircle className="h-5 w-5 animate-spin" />
           Loading software deployment...
         </div>
@@ -1065,39 +1343,32 @@ function SoftwareDeployment({
     )
   }
 
-  const sectionClass =
-    'overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm'
-
   // --------------------------------------------------
   // UI
   // --------------------------------------------------
 
   return (
-    <div className="space-y-6">
+    <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
       {/* Page header */}
-
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-800">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Software Deployment
           </h1>
 
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             Upload, approve and install software on laboratory computers.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
           <button
             type="button"
             onClick={handleRefresh}
             disabled={refreshing}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+            className={secondaryButtonClass}
           >
-            <RefreshCw
-              size={16}
-              className={refreshing ? 'animate-spin' : ''}
-            />
+            <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
             Refresh
           </button>
 
@@ -1108,108 +1379,81 @@ function SoftwareDeployment({
               setError('')
               setSuccess('')
             }}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-blue-600/25 hover:from-blue-700 hover:to-indigo-700"
+            className={primaryButtonClass}
           >
             {showForm ? <X size={16} /> : <Plus size={16} />}
             {showForm ? 'Close Form' : 'Add Software'}
           </button>
         </div>
-      </div>
+      </section>
 
       {/* Messages */}
-
       {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
-        >
-          <AlertCircle size={19} className="mt-0.5 shrink-0" />
-          <span>{error}</span>
-
-          <button
-            type="button"
-            onClick={() => setError('')}
-            className="ml-auto"
-            aria-label="Close error"
-          >
-            <X size={17} />
-          </button>
-        </div>
+        <Alert type="error" onClose={() => setError('')}>
+          {error}
+        </Alert>
       )}
 
       {success && (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-700"
-        >
-          <CheckCircle2 size={19} className="mt-0.5 shrink-0" />
-          <span>{success}</span>
-
-          <button
-            type="button"
-            onClick={() => setSuccess('')}
-            className="ml-auto"
-            aria-label="Close success message"
-          >
-            <X size={17} />
-          </button>
-        </div>
+        <Alert type="success" onClose={() => setSuccess('')}>
+          {success}
+        </Alert>
       )}
 
-      {/* 1. Dashboard summary */}
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Summary cards */}
+      <section
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        aria-label="Software statistics"
+      >
         <StatCard
           label="Total Software"
-          value={allPackages.length}
+          value={totalPackages}
           hint="All uploaded packages"
           icon={Boxes}
           tone="blue"
+          share={totalPackages > 0 ? 100 : 0}
         />
 
         <StatCard
           label="Approved Packages"
           value={approvedPackages.length}
-          hint="Ready to deploy"
+          hint={`${packagePercent(approvedPackages.length)}% ready to deploy`}
           icon={ShieldCheck}
           tone="green"
+          share={packagePercent(approvedPackages.length)}
         />
 
         <StatCard
           label="Pending Requests"
           value={pendingPackages.length}
-          hint="Waiting for approval"
+          hint={`${packagePercent(pendingPackages.length)}% waiting for approval`}
           icon={Clock3}
           tone="amber"
+          share={packagePercent(pendingPackages.length)}
         />
 
         <StatCard
           label="Successful Installations"
           value={statusCounts.success}
-          hint={`${requests.length} total records · ${onlinePCCount} PC(s) online`}
+          hint={`${requests.length} records · ${onlinePCCount} PC(s) online`}
           icon={CheckCircle2}
           tone="violet"
+          share={successPercent}
         />
-      </div>
+      </section>
 
-      {/* 3. Upload software */}
-
+      {/* Upload software */}
       {showForm && (
-        <section className={sectionClass}>
+        <section className={commonCard}>
           <SectionHeader
             icon={Upload}
-            step="3"
             title="Upload Software"
             subtitle="Uploaded software must be approved before installation."
           />
 
-          <form onSubmit={handleUpload} className="space-y-5 p-6">
+          <form onSubmit={handleUpload} className="space-y-5 p-5 sm:p-6">
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Software Name *
-                </label>
-
+              <Field label="Software Name *">
                 <input
                   type="text"
                   name="software_name"
@@ -1219,13 +1463,9 @@ function SoftwareDeployment({
                   required
                   className={inputClass}
                 />
-              </div>
+              </Field>
 
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Version *
-                </label>
-
+              <Field label="Version *">
                 <input
                   type="text"
                   name="version"
@@ -1235,14 +1475,10 @@ function SoftwareDeployment({
                   required
                   className={inputClass}
                 />
-              </div>
+              </Field>
             </div>
 
-            <div>
-              <label className="mb-2 block text-sm font-medium text-slate-700">
-                Description
-              </label>
-
+            <Field label="Description">
               <textarea
                 name="description"
                 value={form.description}
@@ -1251,55 +1487,22 @@ function SoftwareDeployment({
                 placeholder="Short description of this software..."
                 className={inputClass}
               />
-            </div>
+            </Field>
 
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Installation Command
-                </label>
-
-                <input
-                  type="text"
-                  name="install_command"
-                  value={form.install_command}
-                  onChange={handleFormChange}
-                  placeholder='e.g. msiexec /i "{installer}"'
-                  className={`${inputClass} font-mono`}
+            <Field label="Installer File *">
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center transition hover:border-blue-400 hover:bg-blue-50/60 dark:border-slate-600 dark:bg-slate-900/40 dark:hover:border-blue-500 dark:hover:bg-blue-500/10">
+                <FileUp
+                  size={30}
+                  className="mb-3 text-blue-600 dark:text-blue-400"
                 />
-              </div>
 
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Silent Installation Arguments
-                </label>
-
-                <input
-                  type="text"
-                  name="silent_args"
-                  value={form.silent_args}
-                  onChange={handleFormChange}
-                  placeholder="e.g. /qn /norestart"
-                  className={`${inputClass} font-mono`}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-2 block text-sm font-medium text-slate-700">
-                Installer File *
-              </label>
-
-              <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center transition hover:border-blue-400 hover:bg-blue-50/60">
-                <FileUp size={30} className="mb-3 text-blue-600" />
-
-                <span className="text-sm font-medium text-slate-700">
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
                   {form.installer
                     ? form.installer.name
                     : 'Choose an installer file'}
                 </span>
 
-                <span className="mt-1 text-xs text-slate-500">
+                <span className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Supported formats: MSI and EXE
                 </span>
 
@@ -1313,7 +1516,7 @@ function SoftwareDeployment({
               </label>
 
               {form.installer && (
-                <div className="mt-2 flex items-center justify-between rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700">
+                <div className="mt-2 flex items-center justify-between rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
                   <span className="truncate">{form.installer.name}</span>
 
                   <button
@@ -1326,13 +1529,13 @@ function SoftwareDeployment({
                   </button>
                 </div>
               )}
-            </div>
+            </Field>
 
-            <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-4">
+            <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-4 dark:border-slate-700">
               <button
                 type="button"
                 onClick={closeUploadForm}
-                className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                className={secondaryButtonClass}
               >
                 Cancel
               </button>
@@ -1340,7 +1543,7 @@ function SoftwareDeployment({
               <button
                 type="submit"
                 disabled={uploading}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                className={primaryButtonClass}
               >
                 {uploading ? (
                   <LoaderCircle size={17} className="animate-spin" />
@@ -1355,38 +1558,27 @@ function SoftwareDeployment({
         </section>
       )}
 
-      {/* 2. Software packages */}
-
-      <section className={sectionClass}>
+      {/* Software packages */}
+      <section className={commonCard}>
         <SectionHeader
           icon={Package}
-          step="2"
           title="Software Packages"
           subtitle="Click an approved package to select it for deployment."
           right={
-            <div className="relative w-full sm:max-w-[240px]">
-              <Search
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-
-              <input
-                type="text"
-                value={pkgSearch}
-                onChange={(event) => setPkgSearch(event.target.value)}
-                placeholder="Search packages..."
-                className={`${inputClass} !py-2 pl-9`}
-              />
-            </div>
+            <SearchBox
+              value={pkgSearch}
+              onChange={(event) => setPkgSearch(event.target.value)}
+              placeholder="Search packages..."
+            />
           }
         />
 
-        <div className="space-y-5 p-6">
+        <div className="px-5 py-4 sm:px-6">
           <FilterTabs
             value={pkgFilter}
             onChange={setPkgFilter}
             options={[
-              { value: 'all', label: 'All', count: allPackages.length },
+              { value: 'all', label: 'All', count: totalPackages },
               {
                 value: 'approved',
                 label: 'Approved',
@@ -1399,274 +1591,248 @@ function SoftwareDeployment({
               },
             ]}
           />
+        </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full min-w-[850px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs text-slate-500">
-                <tr>
-                  <th className="px-5 py-4 font-semibold">Software</th>
-                  <th className="px-5 py-4 font-semibold">Version</th>
-                  <th className="px-5 py-4 font-semibold">Installer</th>
-                  <th className="px-5 py-4 font-semibold">Status</th>
-                  <th className="px-5 py-4 text-right font-semibold">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[850px] border-collapse text-left text-sm">
+            <thead className={theadClass}>
+              <tr>
+                <th scope="col" className={thClass}>Software</th>
+                <th scope="col" className={thClass}>Version</th>
+                <th scope="col" className={thClass}>Installer</th>
+                <th scope="col" className={thClass}>Status</th>
+                <th scope="col" className={`${thClass} text-right`}>Actions</th>
+              </tr>
+            </thead>
 
-              <tbody className="divide-y divide-slate-100">
-                {visiblePackages.map((item) => {
-                  const approved = Number(item.approved) === 1
-                  const busy = processingId === item.id
-                  const deleting = deletingPackageId === item.id
-                  const isSelected =
-                    approved &&
-                    String(selectedSoftware) === String(item.id)
+            <tbody className={tbodyClass}>
+              {visiblePackages.map((item) => {
+                const approved = Number(item.approved) === 1
+                const busy = processingId === item.id
+                const deleting = deletingPackageId === item.id
+                const isSelected =
+                  approved && String(selectedSoftware) === String(item.id)
 
-                  return (
-                    <tr
-                      key={`${approved ? 'a' : 'p'}-${item.id}`}
-                      onClick={() => handleSelectSoftware(item)}
-                      aria-selected={isSelected}
-                      title={
-                        approved
-                          ? 'Click to select this software for deployment'
-                          : 'This package must be approved before deployment'
-                      }
-                      className={`transition ${
-                        approved
-                          ? 'cursor-pointer'
-                          : 'cursor-default'
-                      } ${
-                        isSelected
-                          ? 'bg-blue-50 ring-1 ring-inset ring-blue-400'
-                          : approved
-                            ? 'hover:bg-blue-50/50'
-                            : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-3">
-                          <div
-                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
-                              isSelected
-                                ? 'bg-blue-600 text-white'
-                                : approved
-                                  ? 'bg-blue-50 text-blue-600'
-                                  : 'bg-amber-50 text-amber-600'
-                            }`}
-                          >
-                            <Package size={19} />
-                          </div>
-
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-800">
-                              {item.software_name || '—'}
-                            </p>
-
-                            <p className="mt-1 max-w-xs truncate text-xs text-slate-400">
-                              {item.description || 'No description available'}
-                            </p>
-
-                            {isSelected && (
-                              <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700">
-                                <CheckCircle2 size={12} />
-                                Selected for deployment
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="whitespace-nowrap px-5 py-4 text-slate-600">
-                        {item.version || '—'}
-                      </td>
-
-                      <td className="px-5 py-4">
-                        <div className="max-w-[250px]">
-                          <p className="truncate text-xs text-slate-600">
-                            {displayFilename(item.installer_filename) ||
-                              'Installer file'}
-                          </p>
-
-                          <span className="mt-1 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                            {getInstallerType(item.installer_filename)}
-                          </span>
-                        </div>
-                      </td>
-
-                      <td className="px-5 py-4">
+                return (
+                  <tr
+                    key={`${approved ? 'a' : 'p'}-${item.id}`}
+                    onClick={() => handleSelectSoftware(item)}
+                    aria-selected={isSelected}
+                    title={
+                      approved
+                        ? 'Click to select this software for deployment'
+                        : 'This package must be approved before deployment'
+                    }
+                    className={`transition-colors ${
+                      approved ? 'cursor-pointer' : 'cursor-default'
+                    } ${
+                      isSelected
+                        ? 'bg-blue-50 ring-1 ring-inset ring-blue-400 dark:bg-blue-500/10'
+                        : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
+                    }`}
+                  >
+                    <td className="px-5 py-4">
+                      <div className="flex items-center gap-3">
                         <span
-                          className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${
-                            approved
-                              ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-                              : 'bg-amber-50 text-amber-700 ring-amber-200'
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                            isSelected
+                              ? 'bg-blue-600 text-white'
+                              : approved
+                                ? brandIconBox
+                                : 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
                           }`}
                         >
-                          {approved ? 'Approved' : 'Pending'}
+                          <Package size={18} strokeWidth={1.8} />
                         </span>
-                      </td>
 
-                      <td className="px-5 py-4">
-                        <div className="flex flex-wrap justify-end gap-2">
-                          {!approved && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  handleApprove(item.id)
-                                }}
-                                disabled={busy}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                              >
-                                {busy ? (
-                                  <LoaderCircle
-                                    size={14}
-                                    className="animate-spin"
-                                  />
-                                ) : (
-                                  <CheckCircle2 size={14} />
-                                )}
-                                Approve
-                              </button>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">
+                            {item.software_name || '—'}
+                          </p>
 
-                              <button
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  handleReject(item.id)
-                                }}
-                                disabled={busy}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
-                              >
-                                <XCircle size={14} />
-                                Reject
-                              </button>
-                            </>
+                          <p className="mt-0.5 max-w-xs truncate text-xs text-slate-400 dark:text-slate-500">
+                            {item.description || 'No description available'}
+                          </p>
+
+                          {isSelected && (
+                            <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                              <CheckCircle2 size={12} />
+                              Selected for deployment
+                            </span>
                           )}
+                        </div>
+                      </div>
+                    </td>
 
-                          <button
-                            type="button"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              openEdit(item)
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
-                          >
-                            <Pencil size={14} />
-                            Edit
-                          </button>
+                    <td className="whitespace-nowrap px-5 py-4 text-slate-500 dark:text-slate-400">
+                      {item.version || '—'}
+                    </td>
 
-                          {approved && (
+                    <td className="px-5 py-4">
+                      <div className="max-w-[250px]">
+                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                          {displayFilename(item.installer_filename) ||
+                            'Installer file'}
+                        </p>
+
+                        <span className="mt-1 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                          {getInstallerType(item.installer_filename)}
+                        </span>
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <span
+                        className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${
+                          approved ? badgeStyles.green : badgeStyles.amber
+                        }`}
+                      >
+                        <span className="h-2 w-2 rounded-full bg-current opacity-70" />
+                        {approved ? 'Approved' : 'Pending'}
+                      </span>
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {!approved && (
+                          <>
                             <button
                               type="button"
                               onClick={(event) => {
                                 event.stopPropagation()
-                                handleDeletePackage(item.id)
+                                handleApprove(item.id)
                               }}
-                              disabled={deleting}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                              disabled={busy}
+                              className={smallGreen}
                             >
-                              {deleting ? (
-                                <LoaderCircle
-                                  size={14}
-                                  className="animate-spin"
-                                />
+                              {busy ? (
+                                <LoaderCircle size={14} className="animate-spin" />
                               ) : (
-                                <Trash2 size={14} />
+                                <CheckCircle2 size={14} />
                               )}
-
-                              {deleting ? 'Deleting...' : 'Delete'}
+                              Approve
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
 
-                {visiblePackages.length === 0 && (
-                  <tr>
-                    <td
-                      colSpan={5}
-                      className="px-5 py-12 text-center"
-                    >
-                      <Package
-                        size={32}
-                        className="mx-auto mb-3 text-slate-300"
-                      />
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                handleReject(item.id)
+                              }}
+                              disabled={busy}
+                              className={smallRose}
+                            >
+                              <XCircle size={14} />
+                              Reject
+                            </button>
+                          </>
+                        )}
 
-                      <p className="font-medium text-slate-600">
-                        No software packages found
-                      </p>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            openEdit(item)
+                          }}
+                          className={smallBlue}
+                        >
+                          <Pencil size={13} />
+                          Edit
+                        </button>
 
-                      <p className="mt-1 text-sm text-slate-400">
-                        Use Add Software to upload an installer.
-                      </p>
+                        {approved && (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              handleDeletePackage(item.id)
+                            }}
+                            disabled={deleting}
+                            className={smallRose}
+                          >
+                            {deleting ? (
+                              <LoaderCircle size={14} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={13} />
+                            )}
+
+                            {deleting ? 'Deleting...' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                )
+              })}
 
-          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-            <p className="text-xs text-slate-400">
-              Showing {visiblePackages.length} of {allPackages.length} software
-              packages.
-            </p>
+              {visiblePackages.length === 0 && (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState
+                      icon={Package}
+                      title="No software packages found"
+                      text="Use Add Software to upload an installer."
+                    />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
 
-            <p className="text-xs text-blue-600">
-              <span className="font-semibold">Tip:</span> Click an approved
-              package row to select it.
-            </p>
-          </div>
+        <div className="flex flex-col gap-2 border-t border-slate-100 px-5 py-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700">
+          <p className="text-slate-500 dark:text-slate-400">
+            Showing {visiblePackages.length} of {totalPackages} software
+            packages
+          </p>
+
+          <p className="text-blue-600 dark:text-blue-400">
+            <span className="font-semibold">Tip:</span> Click an approved
+            package row to select it.
+          </p>
         </div>
       </section>
 
-      {/* 4. Deploy software */}
-
-      <section className={sectionClass}>
+      {/* Deploy software */}
+      <section className={commonCard}>
         <SectionHeader
           icon={Rocket}
-          step="4"
           title="Deploy Software"
-          subtitle="Select an approved package from the Software Packages table, choose computers, then start installation."
+          subtitle="Select an approved package, choose computers, then start installation."
         />
 
-        <div className="space-y-6 p-6">
-          {/* Selected software display */}
-
+        <div className="space-y-6 p-5 sm:p-6">
           <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
+            <p className="mb-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
               Selected Software
-            </label>
+            </p>
 
             {selectedSoftwarePackage ? (
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4 sm:flex-row sm:items-center">
+              <div className="flex flex-col justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 sm:flex-row sm:items-center dark:border-blue-500/20 dark:bg-blue-500/10">
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
-                    <Package size={21} />
-                  </div>
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+                    <Package size={22} strokeWidth={1.9} />
+                  </span>
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate font-semibold text-slate-800">
+                      <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
                         {selectedSoftwarePackage.software_name}
                       </p>
 
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyles.green}`}
+                      >
                         <CheckCircle2 size={11} />
                         Approved
                       </span>
                     </div>
 
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                       Version {selectedSoftwarePackage.version || '—'}
                       {' · '}
                       {getInstallerType(
-                        selectedSoftwarePackage.installer_filename
+                        selectedSoftwarePackage.installer_filename,
                       )}
                     </p>
                   </div>
@@ -1675,24 +1841,24 @@ function SoftwareDeployment({
                 <button
                   type="button"
                   onClick={clearSoftwareSelection}
-                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
+                  className={`${smallBlue} shrink-0 justify-center`}
                 >
                   <X size={14} />
                   Clear Selection
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-200 text-slate-500">
-                  <Package size={21} />
-                </div>
+              <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 dark:border-slate-600 dark:bg-slate-900/40">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400">
+                  <Package size={22} strokeWidth={1.9} />
+                </span>
 
                 <div>
-                  <p className="text-sm font-medium text-slate-700">
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     No software selected
                   </p>
 
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                     Select an approved software package from the table above.
                   </p>
                 </div>
@@ -1701,152 +1867,141 @@ function SoftwareDeployment({
           </div>
 
           {/* Target computers */}
+          <div>
+            <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  Target Computers
+                </p>
 
-          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-sm font-medium text-slate-700">
-                Target Computers
-              </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {selectedPCs.length} of {pcs.length} computer(s) selected
+                </p>
+              </div>
 
-              <p className="mt-1 text-xs text-slate-500">
-                {selectedPCs.length} of {pcs.length} computer(s) selected
-              </p>
-            </div>
-
-            <div className="relative w-full sm:max-w-xs">
-              <Search
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-
-              <input
-                type="text"
+              <SearchBox
                 value={pcSearch}
                 onChange={(event) => setPCSearch(event.target.value)}
-                placeholder="Search PC name, IP or location..."
-                className={`${inputClass} !py-2 pl-9`}
+                placeholder="Search PC, IP or location..."
               />
             </div>
-          </div>
 
-          {pcsLoading ? (
-            <div className="py-8 text-center text-sm text-slate-500">
-              Loading computers...
-            </div>
-          ) : pcs.length === 0 ? (
-            <div className="rounded-2xl bg-slate-50 px-5 py-10 text-center">
-              <Monitor size={30} className="mx-auto mb-2 text-slate-300" />
+            {pcsLoading ? (
+              <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                Loading computers...
+              </div>
+            ) : pcs.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700">
+                <EmptyState icon={Monitor} title="No computers found" />
+              </div>
+            ) : (
+              <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                <table className="w-full min-w-[650px] border-collapse text-left text-sm">
+                  <thead className={theadClass}>
+                    <tr>
+                      <th scope="col" className="w-12 px-5 py-4">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleAllPCs}
+                          aria-label="Select all visible PCs"
+                          className="h-4 w-4 cursor-pointer accent-blue-600"
+                        />
+                      </th>
 
-              <p className="text-sm font-medium text-slate-600">
-                No computers found
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[650px] text-left text-sm">
-                <thead className="bg-slate-50 text-xs text-slate-500">
-                  <tr>
-                    <th className="w-12 px-4 py-3">
-                      <input
-                        type="checkbox"
-                        checked={allVisibleSelected}
-                        onChange={toggleAllPCs}
-                        aria-label="Select all visible PCs"
-                        className="h-4 w-4 rounded border-slate-300"
-                      />
-                    </th>
+                      <th scope="col" className={thClass}>PC Name</th>
+                      <th scope="col" className={thClass}>IP Address</th>
+                      <th scope="col" className={thClass}>Location</th>
+                      <th scope="col" className={thClass}>Status</th>
+                    </tr>
+                  </thead>
 
-                    <th className="px-4 py-3 font-semibold">PC Name</th>
-                    <th className="px-4 py-3 font-semibold">IP Address</th>
-                    <th className="px-4 py-3 font-semibold">Location</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                  </tr>
-                </thead>
+                  <tbody className={tbodyClass}>
+                    {filteredPCs.map((pc) => {
+                      const isSelected = selectedPCs.includes(String(pc.id))
+                      const status = normalizePCStatus(pc.status)
 
-                <tbody className="divide-y divide-slate-100">
-                  {filteredPCs.map((pc) => {
-                    const isSelected = selectedPCs.includes(String(pc.id))
-                    const status = String(pc.status || 'unknown').toLowerCase()
+                      return (
+                        <tr
+                          key={pc.id}
+                          onClick={() => togglePC(pc.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-blue-50/70 dark:bg-blue-500/10'
+                              : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
+                          }`}
+                        >
+                          <td className="px-5 py-4">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => togglePC(pc.id)}
+                              onClick={(event) => event.stopPropagation()}
+                              aria-label={`Select ${getPCName(pc)}`}
+                              className="h-4 w-4 cursor-pointer accent-blue-600"
+                            />
+                          </td>
 
-                    return (
-                      <tr
-                        key={pc.id}
-                        onClick={() => togglePC(pc.id)}
-                        className={`cursor-pointer ${
-                          isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <td className="px-4 py-3">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => togglePC(pc.id)}
-                            onClick={(event) => event.stopPropagation()}
-                            aria-label={`Select ${getPCName(pc)}`}
-                            className="h-4 w-4 rounded border-slate-300"
-                          />
-                        </td>
+                          <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
+                            <div className="flex items-center gap-3">
+                              <span
+                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
+                              >
+                                <Monitor size={18} strokeWidth={1.8} />
+                              </span>
 
-                        <td className="px-4 py-3 font-medium text-slate-800">
-                          {getPCName(pc)}
-                        </td>
+                              {getPCName(pc)}
+                            </div>
+                          </td>
 
-                        <td className="px-4 py-3 text-slate-500">
-                          {pc.ip_address || '—'}
-                        </td>
+                          <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                            {pc.ip_address || '—'}
+                          </td>
 
-                        <td className="px-4 py-3 text-slate-500">
-                          {pc.location || '—'}
-                        </td>
+                          <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                            {pc.location || '—'}
+                          </td>
 
-                        <td className="px-4 py-3">
-                          <span
-                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${
-                              status === 'online'
-                                ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-                                : status === 'offline'
-                                  ? 'bg-red-50 text-red-700 ring-red-200'
-                                  : 'bg-slate-100 text-slate-600 ring-slate-200'
-                            }`}
-                          >
-                            {status.charAt(0).toUpperCase() + status.slice(1)}
-                          </span>
+                          <td className="px-5 py-4">
+                            <PCStatusBadge status={status} />
+                          </td>
+                        </tr>
+                      )
+                    })}
+
+                    {filteredPCs.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-5 py-8 text-center text-sm text-slate-400 dark:text-slate-500"
+                        >
+                          No matching computers found.
                         </td>
                       </tr>
-                    )
-                  })}
-
-                  {filteredPCs.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-sm text-slate-400"
-                      >
-                        No matching computers found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
 
           {/* Deploy button */}
-
-          <div className="flex flex-col justify-between gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center">
-            <p className="text-sm text-slate-500">
-              Ready to send to <strong>{selectedPCs.length}</strong> PC(s)
+          <div className="flex flex-col justify-between gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center dark:border-slate-700">
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Ready to send to{' '}
+              <strong className="text-slate-800 dark:text-slate-200">
+                {selectedPCs.length}
+              </strong>{' '}
+              PC(s)
             </p>
 
             <button
               type="button"
               onClick={handleDeploy}
               disabled={
-                deploying ||
-                !selectedSoftwarePackage ||
-                selectedPCs.length === 0
+                deploying || !selectedSoftwarePackage || selectedPCs.length === 0
               }
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-6 py-3 text-sm font-semibold text-white shadow-md shadow-blue-600/25 hover:from-blue-700 hover:to-indigo-700 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
+              className={primaryButtonClass}
             >
               {deploying ? (
                 <LoaderCircle size={17} className="animate-spin" />
@@ -1860,135 +2015,22 @@ function SoftwareDeployment({
         </div>
       </section>
 
-      {/* 5. Installation status */}
-
-      <section className={sectionClass}>
-        <SectionHeader
-          icon={Activity}
-          step="5"
-          title="Installation Status"
-          subtitle="Live progress of the current deployment."
-          right={
-            liveInstallations.length > 0 ? (
-              <span className="inline-flex w-fit items-center gap-2 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 ring-1 ring-inset ring-blue-200">
-                <LoaderCircle size={13} className="animate-spin" />
-                {liveInstallations.length} running
-              </span>
-            ) : null
-          }
-        />
-
-        <div className="space-y-5 p-6">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {[
-              {
-                label: 'Pending',
-                value: statusCounts.pending,
-                style: 'bg-amber-50 text-amber-700 ring-amber-200',
-              },
-              {
-                label: 'Installing',
-                value: statusCounts.installing,
-                style: 'bg-blue-50 text-blue-700 ring-blue-200',
-              },
-              {
-                label: 'Success',
-                value: statusCounts.success,
-                style: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-              },
-              {
-                label: 'Failed',
-                value: statusCounts.failed,
-                style: 'bg-red-50 text-red-700 ring-red-200',
-              },
-            ].map((tile) => (
-              <div
-                key={tile.label}
-                className={`rounded-xl px-4 py-3 ring-1 ring-inset ${tile.style}`}
-              >
-                <p className="text-xs font-semibold">{tile.label}</p>
-                <p className="mt-1 text-2xl font-bold">{tile.value}</p>
-              </div>
-            ))}
-          </div>
-
-          {liveInstallations.length === 0 ? (
-            <div className="rounded-2xl bg-slate-50 px-5 py-8 text-center">
-              <Activity size={28} className="mx-auto mb-2 text-slate-300" />
-
-              <p className="text-sm font-medium text-slate-600">
-                No installations are running
-              </p>
-
-              <p className="mt-1 text-xs text-slate-400">
-                Running installations appear here with live updates.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {liveInstallations.map((item, index) => (
-                <div
-                  key={getTargetId(item) || `${item.request_id}-${index}`}
-                  className="flex flex-col gap-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold text-slate-800">
-                      {item.software_name}{' '}
-                      <span className="font-normal text-slate-400">
-                        v{item.version || '—'}
-                      </span>
-                    </p>
-
-                    <p className="mt-0.5 text-sm text-slate-600">
-                      {item.pc_name || item.pc_id}
-                    </p>
-
-                    <p className="mt-1 text-xs text-slate-500">
-                      {item.message || '—'}
-                    </p>
-                  </div>
-
-                  <div className="shrink-0 sm:text-right">
-                    <StatusBadge status={item.status} />
-
-                    <p className="mt-2 text-xs text-slate-400">
-                      Started: {formatDate(item.started_at || item.requested_at)}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* 6. Installation history */}
-
-      <section className={sectionClass}>
+      {/* Installation history */}
+      <section className={commonCard}>
         <SectionHeader
           icon={HistoryIcon}
-          step="6"
           title="Installation History"
           subtitle="Previous deployment records, results and error messages."
           right={
-            <div className="relative w-full sm:max-w-[240px]">
-              <Search
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-
-              <input
-                type="text"
-                value={histSearch}
-                onChange={(event) => setHistSearch(event.target.value)}
-                placeholder="Search history..."
-                className={`${inputClass} !py-2 pl-9`}
-              />
-            </div>
+            <SearchBox
+              value={histSearch}
+              onChange={(event) => setHistSearch(event.target.value)}
+              placeholder="Search history..."
+            />
           }
         />
 
-        <div className="space-y-5 p-6">
+        <div className="px-5 py-4 sm:px-6">
           <FilterTabs
             value={histFilter}
             onChange={setHistFilter}
@@ -2004,143 +2046,140 @@ function SoftwareDeployment({
               { value: 'pending', label: 'Pending', count: statusCounts.pending },
             ]}
           />
-
-          {visibleHistory.length === 0 ? (
-            <div className="rounded-2xl bg-slate-50 px-5 py-12 text-center">
-              <HistoryIcon size={32} className="mx-auto mb-3 text-slate-300" />
-
-              <p className="font-medium text-slate-600">
-                No installation history
-              </p>
-
-              <p className="mt-1 text-sm text-slate-400">
-                Records appear here after deployment requests.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[1000px] text-left text-sm">
-                <thead className="bg-slate-50 text-xs text-slate-500">
-                  <tr>
-                    <th className="px-5 py-3 font-semibold">Software</th>
-                    <th className="px-5 py-3 font-semibold">Target PC</th>
-                    <th className="px-5 py-3 font-semibold">Status</th>
-                    <th className="px-5 py-3 font-semibold">Message</th>
-                    <th className="px-5 py-3 font-semibold">Requested</th>
-                    <th className="px-5 py-3 font-semibold">Completed</th>
-                    <th className="px-5 py-3 text-right font-semibold">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-slate-100">
-                  {visibleHistory.map((item, index) => {
-                    const targetId = getTargetId(item)
-                    const running = isInProgress(item.status)
-                    const deletingThis =
-                      deletingHistoryId !== null &&
-                      String(deletingHistoryId) === String(targetId)
-
-                    return (
-                      <tr
-                        key={
-                          targetId ||
-                          `${item.request_id}-${item.pc_id}-${index}`
-                        }
-                        className="hover:bg-slate-50"
-                      >
-                        <td className="px-5 py-4">
-                          <div className="font-medium text-slate-800">
-                            {item.software_name || '—'}
-                          </div>
-
-                          <div className="mt-1 text-xs text-slate-400">
-                            Version {item.version || '—'}
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-4 text-slate-600">
-                          {item.pc_name || item.pc_id || '—'}
-                        </td>
-
-                        <td className="px-5 py-4">
-                          <StatusBadge status={item.status} />
-                        </td>
-
-                        <td
-                          className={`max-w-[300px] break-words px-5 py-4 text-xs ${
-                            isFailed(item.status)
-                              ? 'text-red-600'
-                              : 'text-slate-500'
-                          }`}
-                        >
-                          {item.message || '—'}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">
-                          {formatDate(item.requested_at)}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">
-                          {formatDate(item.completed_at)}
-                        </td>
-
-                        <td className="px-5 py-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteHistory(targetId)}
-                            disabled={deletingThis || !targetId || running}
-                            title={
-                              running
-                                ? 'Wait until the installation finishes'
-                                : undefined
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {deletingThis ? (
-                              <LoaderCircle size={14} className="animate-spin" />
-                            ) : (
-                              <Trash2 size={14} />
-                            )}
-
-                            {deletingThis ? 'Deleting...' : 'Delete'}
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
         </div>
+
+        {visibleHistory.length === 0 ? (
+          <div className="border-t border-slate-100 dark:border-slate-700">
+            <EmptyState
+              icon={HistoryIcon}
+              title="No installation history"
+              text="Records appear here after deployment requests."
+            />
+          </div>
+        ) : (
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[1000px] border-collapse text-left text-sm">
+              <thead className={theadClass}>
+                <tr>
+                  <th scope="col" className={thClass}>Software</th>
+                  <th scope="col" className={thClass}>Target PC</th>
+                  <th scope="col" className={thClass}>Status</th>
+                  <th scope="col" className={thClass}>Message</th>
+                  <th scope="col" className={thClass}>Requested</th>
+                  <th scope="col" className={thClass}>Completed</th>
+                  <th scope="col" className={`${thClass} text-right`}>Actions</th>
+                </tr>
+              </thead>
+
+              <tbody className={tbodyClass}>
+                {visibleHistory.map((item, index) => {
+                  const targetId = getTargetId(item)
+                  const running = isInProgress(item.status)
+                  const deletingThis =
+                    deletingHistoryId !== null &&
+                    String(deletingHistoryId) === String(targetId)
+
+                  return (
+                    <tr
+                      key={targetId || `${item.request_id}-${item.pc_id}-${index}`}
+                      className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
+                    >
+                      <td className="px-5 py-4">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          {item.software_name || '—'}
+                        </div>
+
+                        <div className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                          Version {item.version || '—'}
+                        </div>
+                      </td>
+
+                      <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                        {item.pc_name || item.pc_id || '—'}
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <StatusBadge status={item.status} />
+                      </td>
+
+                      <td
+                        className={`max-w-[300px] break-words px-5 py-4 text-xs ${
+                          isFailed(item.status)
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {item.message || '—'}
+                      </td>
+
+                      <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
+                        {formatDate(item.requested_at)}
+                      </td>
+
+                      <td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
+                        {formatDate(item.completed_at)}
+                      </td>
+
+                      <td className="px-5 py-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteHistory(targetId)}
+                          disabled={deletingThis || !targetId || running}
+                          title={
+                            running
+                              ? 'Wait until the installation finishes'
+                              : undefined
+                          }
+                          className={smallRose}
+                        >
+                          {deletingThis ? (
+                            <LoaderCircle size={14} className="animate-spin" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
+
+                          {deletingThis ? 'Deleting...' : 'Delete'}
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Edit modal */}
-
       {editing && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-label="Edit software package"
         >
           <form
             onSubmit={handleSaveEdit}
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
           >
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <h3 className="flex items-center gap-2 text-lg font-semibold text-slate-800">
-                <Pencil size={18} className="text-blue-600" />
-                Edit Software
-              </h3>
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4 dark:border-slate-700">
+              <div className="flex items-center gap-3">
+                <span
+                  className={`flex h-10 w-10 items-center justify-center rounded-lg ${brandIconBox}`}
+                >
+                  <Pencil size={19} strokeWidth={1.9} />
+                </span>
+
+                <h3 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  Edit Software
+                </h3>
+              </div>
 
               <button
                 type="button"
                 onClick={() => setEditing(null)}
                 aria-label="Close edit dialog"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
               >
                 <X size={18} />
               </button>
@@ -2148,11 +2187,7 @@ function SoftwareDeployment({
 
             <div className="space-y-4 p-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Software Name *
-                  </label>
-
+                <Field label="Software Name *">
                   <input
                     type="text"
                     name="software_name"
@@ -2161,13 +2196,9 @@ function SoftwareDeployment({
                     required
                     className={inputClass}
                   />
-                </div>
+                </Field>
 
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Version *
-                  </label>
-
+                <Field label="Version *">
                   <input
                     type="text"
                     name="version"
@@ -2176,14 +2207,10 @@ function SoftwareDeployment({
                     required
                     className={inputClass}
                   />
-                </div>
+                </Field>
               </div>
 
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Description
-                </label>
-
+              <Field label="Description">
                 <textarea
                   name="description"
                   value={editForm.description}
@@ -2191,47 +2218,19 @@ function SoftwareDeployment({
                   rows={2}
                   className={inputClass}
                 />
-              </div>
+              </Field>
 
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Installation Command
-                </label>
-
-                <input
-                  type="text"
-                  name="install_command"
-                  value={editForm.install_command}
-                  onChange={handleEditChange}
-                  className={`${inputClass} font-mono`}
-                />
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm font-medium text-slate-700">
-                  Silent Installation Arguments
-                </label>
-
-                <input
-                  type="text"
-                  name="silent_args"
-                  value={editForm.silent_args}
-                  onChange={handleEditChange}
-                  className={`${inputClass} font-mono`}
-                />
-              </div>
-
-              <p className="text-xs text-slate-400">
-                The installer file cannot be changed. Upload a new package
-                if you need a different file.
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                The installer file cannot be changed. Upload a new package if
+                you need a different file.
               </p>
             </div>
 
-            <div className="flex justify-end gap-3 border-t border-slate-100 px-6 py-4">
+            <div className="flex justify-end gap-3 border-t border-slate-100 px-6 py-4 dark:border-slate-700">
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                className={secondaryButtonClass}
               >
                 Cancel
               </button>
@@ -2239,18 +2238,16 @@ function SoftwareDeployment({
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                className={primaryButtonClass}
               >
-                {savingEdit && (
-                  <LoaderCircle size={16} className="animate-spin" />
-                )}
+                {savingEdit && <LoaderCircle size={16} className="animate-spin" />}
                 {savingEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
         </div>
       )}
-    </div>
+    </main>
   )
 }
 

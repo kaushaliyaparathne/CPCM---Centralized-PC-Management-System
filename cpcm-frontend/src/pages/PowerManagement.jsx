@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Monitor,
@@ -11,24 +11,77 @@ import {
   Power,
   RotateCcw,
   ShieldCheck,
-  AlertTriangle,
-  CheckCircle2,
   XCircle,
   Computer,
-  X,
   Clock,
   CheckSquare,
   Square,
-  Server,
-  Activity,
+  CircleHelp,
 } from 'lucide-react'
 
-const API_URL = 'http://localhost:5000/api/pcs'
-const POWER_API_URL = 'http://localhost:5000/api/power'
+import { useAlert } from '../context/AlertContext'
 
-// ------------------------------
+const API_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:5000'
+).replace(/\/+$/, '')
+
+const PC_API_URL = `${API_URL}/api/pcs`
+const POWER_API_URL = `${API_URL}/api/power`
+
+// ==========================================
+// COMMON CPCM DESIGN
+// ==========================================
+
+const commonCard =
+  'rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800'
+
+const brandIconBox =
+  'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'
+
+const inputClass =
+  'w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-blue-500/20'
+
+const secondaryButtonClass =
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+
+// ==========================================
+// STAT CARD STYLES
+// ==========================================
+
+const statStyles = {
+  blue: {
+    card: 'border-blue-100 bg-blue-50 dark:border-blue-500/20 dark:bg-blue-500/10',
+    icon: 'bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    text: 'text-blue-700 dark:text-blue-300',
+    bar: 'bg-blue-500',
+    track: 'bg-blue-100 dark:bg-blue-500/20',
+  },
+  green: {
+    card: 'border-emerald-100 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10',
+    icon: 'bg-white text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    text: 'text-emerald-700 dark:text-emerald-300',
+    bar: 'bg-emerald-500',
+    track: 'bg-emerald-100 dark:bg-emerald-500/20',
+  },
+  red: {
+    card: 'border-rose-100 bg-rose-50 dark:border-rose-500/20 dark:bg-rose-500/10',
+    icon: 'bg-white text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    text: 'text-rose-700 dark:text-rose-300',
+    bar: 'bg-rose-500',
+    track: 'bg-rose-100 dark:bg-rose-500/20',
+  },
+  amber: {
+    card: 'border-amber-100 bg-amber-50 dark:border-amber-500/20 dark:bg-amber-500/10',
+    icon: 'bg-white text-amber-600 dark:bg-amber-500/20 dark:text-amber-300',
+    text: 'text-amber-700 dark:text-amber-300',
+    bar: 'bg-amber-500',
+    track: 'bg-amber-100 dark:bg-amber-500/20',
+  },
+}
+
+// ==========================================
 // HELPER FUNCTIONS
-// ------------------------------
+// ==========================================
 
 function getStatus(pc) {
   const status = String(pc.status || '').toLowerCase()
@@ -39,104 +92,163 @@ function getStatus(pc) {
   return 'Unknown'
 }
 
-// ------------------------------
+// PC ICON COLOR BASED ON STATUS
+
+function getPCIconStyle(pc) {
+  const status = getStatus(pc)
+
+  if (status === 'Online') {
+    return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+  }
+
+  if (status === 'Offline') {
+    return 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400'
+  }
+
+  return 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
+}
+
+function getPCArray(data) {
+  if (Array.isArray(data)) return data
+  if (Array.isArray(data?.data)) return data.data
+  if (Array.isArray(data?.pcs)) return data.pcs
+
+  throw new Error(
+    data?.message || 'The backend returned an unexpected PC list.'
+  )
+}
+
+// ==========================================
 // STATUS BADGE
-// ------------------------------
+// ==========================================
 
 function StatusBadge({ status }) {
   const styles = {
-    Online: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
-    Offline: 'bg-red-50 text-red-700 ring-red-600/20',
-    Unknown: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+    Online:
+      'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400',
+    Offline:
+      'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400',
+    Unknown:
+      'border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400',
   }
 
-  const icons = {
-    Online: MonitorCheck,
-    Offline: MonitorX,
-    Unknown: Monitor,
+  const dots = {
+    Online: 'bg-emerald-500',
+    Offline: 'bg-rose-500',
+    Unknown: 'bg-amber-500',
   }
-
-  const Icon = icons[status] || Monitor
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${
+      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${
         styles[status] || styles.Unknown
       }`}
     >
-      <Icon size={14} />
+      <span className={`h-2 w-2 rounded-full ${dots[status] || dots.Unknown}`} />
       {status}
     </span>
   )
 }
 
-// ------------------------------
+// ==========================================
 // SUMMARY CARD
-// ------------------------------
+// ==========================================
 
-function StatCard({ title, value, icon: Icon, description, color }) {
-  const colors = {
-    blue: 'bg-blue-50 text-blue-600',
-    green: 'bg-emerald-50 text-emerald-600',
-    red: 'bg-red-50 text-red-600',
-    gray: 'bg-slate-100 text-slate-600',
-  }
+function StatCard({ title, value, icon: Icon, description, color, share }) {
+  const styles = statStyles[color]
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:shadow-md">
+    <article className={`rounded-xl border p-5 ${styles.card}`}>
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-slate-500">{title}</p>
+        <div className="min-w-0">
+          <p className={`text-sm font-medium ${styles.text}`}>{title}</p>
 
-          <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900">
+          <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {value}
           </p>
-
-          <p className="mt-1 text-xs text-slate-500">
-            {description}
-          </p>
         </div>
 
-        <div className={`flex h-11 w-11 items-center justify-center rounded-xl ${colors[color] || colors.gray}`}>
-          <Icon size={21} />
-        </div>
+        <span
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${styles.icon}`}
+        >
+          <Icon size={22} strokeWidth={1.9} />
+        </span>
       </div>
-    </div>
+
+      <div className="mt-4">
+        <div
+          className={`h-1.5 w-full overflow-hidden rounded-full ${styles.track}`}
+          role="progressbar"
+          aria-valuenow={share}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${title} share`}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-500 ${styles.bar}`}
+            style={{ width: `${share}%` }}
+          />
+        </div>
+
+        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+          {description}
+        </p>
+      </div>
+    </article>
   )
 }
 
-// ------------------------------
+// ==========================================
 // MAIN COMPONENT
-// ------------------------------
+// ==========================================
 
-function PowerManagement({ authToken }) {
+function PowerManagement({ authToken, onLogout }) {
+  const { showAlert, showConfirm } = useAlert()
+
   const [pcs, setPcs] = useState([])
   const [selectedIds, setSelectedIds] = useState([])
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
   const [action, setAction] = useState(null)
   const [processing, setProcessing] = useState(false)
-  const [result, setResult] = useState(null)
   const [history, setHistory] = useState([])
 
-  // ------------------------------
-  // LOAD PCS
-  // ------------------------------
+  const reloadTimer = useRef(null)
+  const mountedRef = useRef(true)
+
+  // ==========================================
+  // CLEANUP
+  // ==========================================
+
+  useEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+      window.clearTimeout(reloadTimer.current)
+    }
+  }, [])
+
+  // ==========================================
+  // LOAD PCs
+  // ==========================================
 
   const loadPCs = useCallback(async () => {
     if (!authToken) {
       setPcs([])
       setError('Please log in again to load laboratory PCs.')
       setLoading(false)
-      return
+      return false
     }
 
     setLoading(true)
     setError('')
 
     try {
-      const response = await fetch(API_URL, {
+      const response = await fetch(PC_API_URL, {
+        method: 'GET',
         headers: {
           Authorization: `Bearer ${authToken}`,
           Accept: 'application/json',
@@ -144,75 +256,99 @@ function PowerManagement({ authToken }) {
         cache: 'no-store',
       })
 
+      if (response.status === 401) {
+        onLogout?.()
+        return false
+      }
+
+      if (response.status === 403) {
+        throw new Error(
+          'Access denied. Admin permission is required.'
+        )
+      }
+
       if (!response.ok) {
         throw new Error(
-          response.status === 401
-            ? 'Your login session is invalid or expired. Please log in again.'
-            : `Failed to load PCs. HTTP ${response.status}`
+          `Failed to load PCs. HTTP ${response.status}`
         )
       }
 
       const data = await response.json()
 
-      if (!Array.isArray(data)) {
-        throw new Error('The backend did not return a valid PC list.')
+      if (data?.success === false) {
+        throw new Error(
+          data.message || 'Failed to load PC details.'
+        )
       }
 
-      setPcs(data)
+      const pcList = getPCArray(data)
 
-      const currentIds = new Set(data.map((pc) => String(pc.id)))
+      if (!mountedRef.current) return false
 
-      setSelectedIds((previous) =>
-        previous.filter((id) => currentIds.has(String(id)))
+      setPcs(pcList)
+
+      const currentIds = new Set(
+        pcList.map(pc => String(pc.id))
       )
+
+      setSelectedIds(previous =>
+        previous.filter(id => currentIds.has(String(id)))
+      )
+
+      return true
     } catch (err) {
-      setError(err.message || 'Unable to load laboratory PCs.')
+      if (!mountedRef.current) return false
+
+      console.error('Power Management PC loading error:', err)
+
+      setError(
+        err.message || 'Unable to load laboratory PCs.'
+      )
+
+      return false
     } finally {
-      setLoading(false)
+      if (mountedRef.current) {
+        setLoading(false)
+      }
     }
-  }, [authToken])
+  }, [authToken, onLogout])
 
   useEffect(() => {
     loadPCs()
   }, [loadPCs])
 
-  // ------------------------------
-  // FILTER PCS
-  // ------------------------------
+  // ==========================================
+  // FILTER PCs
+  // ==========================================
 
   const filteredPCs = useMemo(() => {
     const query = search.trim().toLowerCase()
 
     if (!query) return pcs
 
-    return pcs.filter((pc) => {
-      const details = [
-        pc.pc_name,
-        pc.ip_address,
-        pc.location,
-      ]
+    return pcs.filter(pc =>
+      [pc.pc_name, pc.ip_address, pc.location]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
-
-      return details.includes(query)
-    })
+        .includes(query)
+    )
   }, [pcs, search])
 
   const selectedPCs = useMemo(
     () =>
-      pcs.filter((pc) =>
+      pcs.filter(pc =>
         selectedIds.includes(String(pc.id))
       ),
     [pcs, selectedIds]
   )
 
   const visibleIds = useMemo(
-    () => filteredPCs.map((pc) => String(pc.id)),
+    () => filteredPCs.map(pc => String(pc.id)),
     [filteredPCs]
   )
 
-  const selectedVisibleCount = visibleIds.filter((id) =>
+  const selectedVisibleCount = visibleIds.filter(id =>
     selectedIds.includes(id)
   ).length
 
@@ -223,727 +359,831 @@ function PowerManagement({ authToken }) {
   const someSelected =
     selectedVisibleCount > 0 && !allSelected
 
-  // ------------------------------
+  // ==========================================
   // COUNTS
-  // ------------------------------
+  // ==========================================
 
   const onlineCount = pcs.filter(
-    (pc) => getStatus(pc) === 'Online'
+    pc => getStatus(pc) === 'Online'
   ).length
 
   const offlineCount = pcs.filter(
-    (pc) => getStatus(pc) === 'Offline'
+    pc => getStatus(pc) === 'Offline'
   ).length
 
   const unknownCount = pcs.length - onlineCount - offlineCount
 
-  // ------------------------------
-  // PC SELECTION
-  // ------------------------------
+  const totalCount = pcs.length
 
-  const togglePC = (id) => {
+  const percent = value =>
+    totalCount > 0
+      ? Math.round((value / totalCount) * 100)
+      : 0
+
+  // ==========================================
+  // PC SELECTION
+  // ==========================================
+
+  const togglePC = id => {
     const value = String(id)
 
-    setSelectedIds((previous) =>
+    setSelectedIds(previous =>
       previous.includes(value)
-        ? previous.filter((selectedId) => selectedId !== value)
+        ? previous.filter(selectedId => selectedId !== value)
         : [...previous, value]
     )
-
-    setResult(null)
   }
 
   const toggleVisiblePCs = () => {
-    setSelectedIds((previous) => {
+    setSelectedIds(previous => {
       const everyVisibleSelected =
         visibleIds.length > 0 &&
-        visibleIds.every((id) => previous.includes(id))
+        visibleIds.every(id => previous.includes(id))
 
       if (everyVisibleSelected) {
-        return previous.filter((id) => !visibleIds.includes(id))
+        return previous.filter(id => !visibleIds.includes(id))
       }
 
       return [...new Set([...previous, ...visibleIds])]
     })
-
-    setResult(null)
   }
 
-  // ------------------------------
-  // OPEN CONFIRMATION
-  // ------------------------------
+  // ==========================================
+  // POWER REQUEST
+  // Supports both single and bulk requests
+  // ==========================================
 
-  const openConfirmation = (type) => {
-    if (selectedPCs.length === 0) {
-      setResult({
-        type: 'warning',
-        message: 'Please select one online PC first.',
-      })
-      return
-    }
-
-    if (selectedPCs.length !== 1) {
-      setResult({
-        type: 'warning',
-        message: 'For safety, select only one PC for each power action.',
-      })
-      return
-    }
-
-    if (getStatus(selectedPCs[0]) !== 'Online') {
-      setResult({
-        type: 'error',
-        message: 'The selected PC is not Online. No power request was sent.',
-      })
-      return
-    }
-
-    setResult(null)
-    setAction(type)
-  }
-
-  // ------------------------------
-  // CONFIRM POWER ACTION
-  // ------------------------------
-
-  const confirmAction = async () => {
-    if (!action || selectedPCs.length !== 1 || processing) return
-
-    const pc = selectedPCs[0]
-
-    if (getStatus(pc) !== 'Online') {
-      setResult({
-        type: 'error',
-        message: 'The selected PC is not Online. No request was sent.',
-      })
-      setAction(null)
-      return
-    }
-
+  const sendPowerRequest = async (type, targets) => {
     if (!authToken) {
-      setResult({
-        type: 'error',
-        message: 'Your login session is missing. Please log in again.',
-      })
-      setAction(null)
+      showAlert(
+        'Your login session is missing. Please log in again.',
+        'error'
+      )
+      return
+    }
+
+    if (!targets.length) {
+      showAlert('Please select at least one PC.', 'warning')
       return
     }
 
     setProcessing(true)
-    setResult(null)
+    setAction(type)
 
     try {
-      const response = await fetch(
-        `${POWER_API_URL}/${encodeURIComponent(pc.id)}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            action,
-            confirm: true,
-          }),
-        }
+      const isBulk = targets.length > 1
+
+      const endpoint = isBulk
+        ? `${POWER_API_URL}/bulk`
+        : `${POWER_API_URL}/${encodeURIComponent(targets[0].id)}`
+
+      console.log('POWER TARGETS:', targets)
+
+      console.log(
+        'POWER PC IDS:',
+        targets.map(pc => ({
+          id: pc.id,
+          convertedId: Number(pc.id),
+          name: pc.pc_name,
+        }))
       )
+
+      const requestBody = isBulk
+        ? {
+            pcIds: targets.map(pc => Number(pc.id)),
+            action: type,
+            confirm: true,
+          }
+        : {
+            action: type,
+            confirm: true,
+          }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+      })
 
       const data = await response.json().catch(() => ({}))
 
-      if (!response.ok || data.success !== true) {
+      if (response.status === 401) {
+        onLogout?.()
+        return
+      }
+
+      if (response.status === 403) {
         throw new Error(
-          data.message || `Power request failed. HTTP ${response.status}`
+          data.message || 'Admin permission is required.'
         )
       }
 
-      setHistory((previous) => [
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          action,
-          pc_name: pc.pc_name,
-          ip_address: pc.ip_address,
-          time: new Date().toLocaleString(),
-          status: 'Request accepted',
-        },
-        ...previous,
-      ].slice(0, 10))
+      // Record individual results returned by the backend.
+      if (Array.isArray(data.results)) {
+        const entries = data.results.map((result, index) => {
+          const pc = targets.find(
+            item => Number(item.id) === Number(result.pcId)
+          )
 
-      setResult({
-        type: 'success',
-        message: data.message || `${action} request sent to ${pc.pc_name}.`,
-      })
+          return {
+            id: `${Date.now()}-${index}-${Math.random()}`,
+            action: type,
+            pc_name: result.pc || pc?.pc_name || `PC ${result.pcId}`,
+            ip_address: pc?.ip_address || '',
+            time: new Date().toLocaleString(),
+            status: result.success ? 'Request accepted' : 'Failed',
+            message: result.message || '',
+          }
+        })
 
-      window.setTimeout(() => {
-        loadPCs()
+        if (mountedRef.current) {
+          setHistory(previous =>
+            [...entries, ...previous].slice(0, 50)
+          )
+        }
+      } else if (data.success === true) {
+        const pc = targets[0]
+
+        if (mountedRef.current) {
+          setHistory(previous => [
+            {
+              id: `${Date.now()}-${Math.random()}`,
+              action: type,
+              pc_name: data.pc || pc.pc_name,
+              ip_address: pc.ip_address || '',
+              time: new Date().toLocaleString(),
+              status: 'Request accepted',
+              message: data.message || '',
+            },
+            ...previous,
+          ].slice(0, 50))
+        }
+      }
+
+      // Handle bulk result
+      if (Array.isArray(data.results)) {
+        const successful = Number(data.successful || 0)
+        const failed = Number(data.failed || 0)
+
+        if (successful > 0) {
+          showAlert(
+            `${type.toUpperCase()} completed: ${successful} successful, ${failed} failed.`,
+            failed > 0 ? 'warning' : 'success'
+          )
+        } else {
+          showAlert(
+            data.message || 'All selected PC power requests failed.',
+            'error'
+          )
+        }
+
+        // Refresh after commands have been sent.
+        window.clearTimeout(reloadTimer.current)
+
+        reloadTimer.current = window.setTimeout(() => {
+          if (mountedRef.current) loadPCs()
+        }, 3000)
+
+        return
+      }
+
+      // Handle single PC result
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          data.message ||
+          `Power request failed. HTTP ${response.status}`
+        )
+      }
+
+      showAlert(
+        data.message || `${type} request sent successfully.`,
+        'success'
+      )
+
+      window.clearTimeout(reloadTimer.current)
+
+      reloadTimer.current = window.setTimeout(() => {
+        if (mountedRef.current) loadPCs()
       }, 3000)
 
     } catch (err) {
-      setResult({
-        type: 'error',
-        message: err.message || 'The power request failed.',
-      })
+      if (!mountedRef.current) return
+
+      console.error('Power request error:', err)
+
+      showAlert(
+        err.message || 'The power request failed.',
+        'error'
+      )
     } finally {
-      setProcessing(false)
-      setAction(null)
+      if (mountedRef.current) {
+        setProcessing(false)
+        setAction(null)
+      }
     }
   }
 
-  // ------------------------------
+  // ==========================================
+  // POWER ACTION
+  // ==========================================
+
+  const handlePowerAction = async type => {
+    if (processing) return
+
+    if (selectedPCs.length === 0) {
+      showAlert(
+        'Please select at least one PC.',
+        'warning'
+      )
+      return
+    }
+
+    // Do not silently exclude offline PCs.
+    const onlineTargets = selectedPCs.filter(
+      pc => getStatus(pc) === 'Online'
+    )
+
+    const offlineTargets = selectedPCs.filter(
+      pc => getStatus(pc) !== 'Online'
+    )
+
+    if (onlineTargets.length === 0) {
+      showAlert(
+        'None of the selected PCs are Online. No power request was sent.',
+        'error'
+      )
+      return
+    }
+
+    const label = type === 'shutdown' ? 'Shutdown' : 'Restart'
+
+    const isBulk = onlineTargets.length > 1
+
+    const targetDescription = isBulk
+      ? `You selected ${selectedPCs.length} PCs. ${onlineTargets.length} are Online and ${offlineTargets.length} are Offline or Unknown.`
+      : `You selected ${onlineTargets[0].pc_name || 'one PC'}.`
+
+    const offlineNotice = offlineTargets.length > 0
+      ? `\n\n${offlineTargets.length} Offline/Unknown PCs will not receive a command.`
+      : ''
+
+    const confirmed = await showConfirm({
+      title: `Confirm ${label}`,
+      message:
+        `${targetDescription}\n\n` +
+        `Are you sure you want to ${type} ${onlineTargets.length} online PC(s)?` +
+        offlineNotice +
+        '\n\nSave any work before continuing.',
+      confirmText: `Confirm ${label}`,
+      cancelText: 'Cancel',
+      type: 'warning',
+      danger: type === 'shutdown',
+    })
+
+    if (!confirmed) return
+
+    if (!mountedRef.current) return
+
+    await sendPowerRequest(type, onlineTargets)
+  }
+
+  // ==========================================
   // UI
-  // ------------------------------
+  // ==========================================
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 sm:p-6 lg:p-8">
-      <div className="mx-auto max-w-7xl space-y-7">
+    <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
 
-        {/* HEADER */}
+      {/* PAGE HEADER */}
 
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="mb-2 flex items-center gap-2 text-sm font-medium text-blue-600">
-              <Power size={17} />
-              <span>CPCM / Power Management</span>
-            </div>
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Power Management
+          </h1>
 
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              Remote Power Control
-            </h1>
-
-            <p className="mt-2 text-sm text-slate-500">
-              Manage shutdown and restart requests for laboratory computers.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={loadPCs}
-            disabled={loading || processing}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw
-              size={16}
-              className={loading ? 'animate-spin' : ''}
-            />
-            Refresh PCs
-          </button>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Manage shutdown and restart requests for laboratory computers.
+          </p>
         </div>
 
-        {/* SECURITY NOTICE */}
+        <button
+          type="button"
+          onClick={loadPCs}
+          disabled={loading || processing}
+          className={`${secondaryButtonClass} shrink-0`}
+        >
+          <RefreshCw
+            size={16}
+            className={loading ? 'animate-spin' : ''}
+          />
+          Refresh PCs
+        </button>
+      </section>
 
-        <div className="flex items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-blue-600">
-            <ShieldCheck size={21} />
-          </div>
+      {/* SECURITY NOTICE */}
 
-          <div>
-            <p className="font-semibold text-blue-900">
-              Protected Remote Power Control
-            </p>
-
-            <p className="mt-1 text-sm leading-6 text-blue-800">
-              Commands are sent through the authenticated backend to MeshCentral.
-              Only manage laboratory computers you are authorized to control.
-            </p>
-          </div>
+      <section className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-4 dark:border-blue-500/20 dark:bg-blue-500/10">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+          <ShieldCheck size={21} />
         </div>
 
-        {/* STATISTICS */}
+        <div>
+          <p className="font-semibold text-blue-900 dark:text-blue-200">
+            Protected Remote Power Control
+          </p>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard
-            title="Registered PCs"
-            value={pcs.length}
-            icon={Computer}
-            description="Total registered computers"
-            color="blue"
-          />
-
-          <StatCard
-            title="Online"
-            value={onlineCount}
-            icon={MonitorCheck}
-            description="Currently reported online"
-            color="green"
-          />
-
-          <StatCard
-            title="Offline"
-            value={offlineCount}
-            icon={MonitorX}
-            description="Currently reported offline"
-            color="red"
-          />
-
-          <StatCard
-            title="Unknown"
-            value={unknownCount}
-            icon={Activity}
-            description="Status not confirmed"
-            color="gray"
-          />
+          <p className="mt-1 text-sm leading-6 text-blue-800 dark:text-blue-300">
+            Commands are sent through the authenticated backend to MeshCentral.
+            Only manage laboratory computers you are authorized to control.
+          </p>
         </div>
+      </section>
 
-        {/* PC SELECTION */}
+      {/* STATISTICS */}
 
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-200 p-5">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+      <section
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        aria-label="PC statistics"
+      >
+        <StatCard
+          title="Registered PCs"
+          value={totalCount}
+          icon={Computer}
+          description="Total registered computers"
+          color="blue"
+          share={totalCount > 0 ? 100 : 0}
+        />
+
+        <StatCard
+          title="Online"
+          value={onlineCount}
+          icon={MonitorCheck}
+          description={`${percent(onlineCount)}% of all PCs`}
+          color="green"
+          share={percent(onlineCount)}
+        />
+
+        <StatCard
+          title="Offline"
+          value={offlineCount}
+          icon={MonitorX}
+          description={`${percent(offlineCount)}% of all PCs`}
+          color="red"
+          share={percent(offlineCount)}
+        />
+
+        <StatCard
+          title="Unknown"
+          value={unknownCount}
+          icon={CircleHelp}
+          description={`${percent(unknownCount)}% of all PCs`}
+          color="amber"
+          share={percent(unknownCount)}
+        />
+      </section>
+
+      {/* PC SELECTION */}
+
+      <section className={`overflow-hidden ${commonCard}`}>
+        <div className="border-b border-slate-100 px-5 py-5 sm:px-6 dark:border-slate-700">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex items-center gap-3">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+              >
+                <Power size={22} strokeWidth={1.9} />
+              </div>
+
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Select Target PC
+                <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  Select Target PCs
                 </h2>
 
-                <p className="mt-1 text-sm text-slate-500">
-                  Choose one online computer for a shutdown or restart request.
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Select one or multiple online computers.
                 </p>
-              </div>
-
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <div className="relative sm:w-72">
-                  <Search
-                    size={17}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                  />
-
-                  <input
-                    type="search"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search PC, IP or location..."
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={toggleVisiblePCs}
-                  disabled={loading || visibleIds.length === 0}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {allSelected ? (
-                    <Square size={16} />
-                  ) : (
-                    <CheckSquare size={16} />
-                  )}
-
-                  {allSelected ? 'Deselect Visible' : 'Select Visible'}
-                </button>
               </div>
             </div>
 
-            <div className="mt-5 flex flex-wrap items-center gap-2">
-              <span className="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
-                {selectedIds.length} Selected
-              </span>
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <div className="relative sm:w-72">
+                <Search
+                  size={17}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
 
-              <span className="text-xs text-slate-500">
-                {filteredPCs.length} computers shown
-              </span>
-            </div>
-          </div>
-
-          {/* ERROR */}
-
-          {error && (
-            <div className="m-5 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
-              <XCircle size={20} className="mt-0.5 shrink-0 text-red-600" />
-
-              <div className="flex-1">
-                <p className="text-sm font-semibold text-red-800">
-                  Could not load PCs
-                </p>
-
-                <p className="mt-1 text-sm text-red-700">
-                  {error}
-                </p>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="Search PC, IP or location..."
+                  aria-label="Search PCs"
+                  className={`${inputClass} pl-10`}
+                />
               </div>
 
               <button
                 type="button"
-                onClick={loadPCs}
-                className="text-sm font-semibold text-red-700 underline"
+                onClick={toggleVisiblePCs}
+                disabled={loading || processing || visibleIds.length === 0}
+                className={secondaryButtonClass}
               >
-                Retry
-              </button>
-            </div>
-          )}
+                {allSelected
+                  ? <Square size={16} />
+                  : <CheckSquare size={16} />
+                }
 
-          {/* PC TABLE */}
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left">
-              <thead className="bg-slate-50">
-                <tr className="border-y border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-                  <th className="w-12 px-5 py-4">
-                    <input
-                      type="checkbox"
-                      checked={allSelected}
-                      ref={(element) => {
-                        if (element) element.indeterminate = someSelected
-                      }}
-                      onChange={toggleVisiblePCs}
-                      disabled={loading || visibleIds.length === 0}
-                      aria-label="Select all visible PCs"
-                      className="h-4 w-4 cursor-pointer accent-blue-600"
-                    />
-                  </th>
-
-                  <th className="px-5 py-4 font-semibold">PC Name</th>
-                  <th className="px-5 py-4 font-semibold">IP Address</th>
-                  <th className="px-5 py-4 font-semibold">Location</th>
-                  <th className="px-5 py-4 font-semibold">Status</th>
-                </tr>
-              </thead>
-
-              <tbody className="divide-y divide-slate-100">
-                {loading ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-12 text-center">
-                      <div className="inline-flex items-center gap-2 text-sm text-slate-500">
-                        <RefreshCw size={18} className="animate-spin" />
-                        Loading laboratory PCs...
-                      </div>
-                    </td>
-                  </tr>
-                ) : filteredPCs.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-12 text-center">
-                      <Computer size={32} className="mx-auto text-slate-300" />
-
-                      <p className="mt-3 font-semibold text-slate-700">
-                        No PCs found
-                      </p>
-
-                      <p className="mt-1 text-sm text-slate-500">
-                        {search
-                          ? 'Try a different search term.'
-                          : 'No computers are available from the backend.'}
-                      </p>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredPCs.map((pc) => {
-                    const status = getStatus(pc)
-                    const id = String(pc.id)
-                    const isSelected = selectedIds.includes(id)
-
-                    return (
-                      <tr
-                        key={id}
-                        className={`transition hover:bg-slate-50 ${
-                          isSelected ? 'bg-blue-50/50' : ''
-                        }`}
-                      >
-                        <td className="px-5 py-4">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => togglePC(pc.id)}
-                            aria-label={`Select ${pc.pc_name || 'PC'}`}
-                            className="h-4 w-4 cursor-pointer accent-blue-600"
-                          />
-                        </td>
-
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
-                              <Monitor size={19} />
-                            </div>
-
-                            <div>
-                              <p className="font-semibold text-slate-900">
-                                {pc.pc_name || 'Unnamed PC'}
-                              </p>
-
-                              <p className="mt-0.5 text-xs text-slate-400">
-                                ID: {pc.id}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-4 text-sm text-slate-600">
-                          {pc.ip_address || 'Not available'}
-                        </td>
-
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-1.5 text-sm text-slate-600">
-                            <MapPin size={15} className="shrink-0 text-slate-400" />
-                            {pc.location || 'Not assigned'}
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-4">
-                          <StatusBadge status={status} />
-                        </td>
-                      </tr>
-                    )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* POWER ACTIONS */}
-
-          <div className="flex flex-col gap-4 border-t border-slate-200 bg-slate-50 p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="text-sm font-semibold text-slate-800">
-                Power Actions
-              </p>
-
-              <p className="mt-1 text-sm text-slate-500">
-                {selectedIds.length === 1
-                  ? 'One PC selected.'
-                  : 'Select exactly one PC to enable power actions.'}
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <button
-                type="button"
-                onClick={() => openConfirmation('restart')}
-                disabled={selectedIds.length !== 1 || processing || loading}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-200 bg-white px-5 py-2.5 text-sm font-semibold text-amber-700 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <RotateCcw size={16} />
-                Restart
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openConfirmation('shutdown')}
-                disabled={selectedIds.length !== 1 || processing || loading}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Power size={16} />
-                Shutdown
+                {allSelected ? 'Deselect Visible' : 'Select Visible'}
               </button>
             </div>
           </div>
-        </section>
 
-        {/* RESULT MESSAGE */}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+              {selectedIds.length} Selected
+            </span>
 
-        {result && (
+            <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
+              {selectedPCs.filter(pc => getStatus(pc) === 'Online').length} Online Selected
+            </span>
+
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {filteredPCs.length} computers shown
+            </span>
+          </div>
+        </div>
+
+        {/* LOAD ERROR */}
+
+        {error && (
           <div
-            role="status"
-            className={`flex items-start gap-3 rounded-xl border p-4 ${
-              result.type === 'warning'
-                ? 'border-amber-200 bg-amber-50'
-                : result.type === 'error'
-                  ? 'border-red-200 bg-red-50'
-                  : 'border-emerald-200 bg-emerald-50'
-            }`}
+            role="alert"
+            className="m-5 flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 dark:border-rose-500/30 dark:bg-rose-500/10"
           >
-            {result.type === 'warning' ? (
-              <AlertTriangle size={20} className="mt-0.5 shrink-0 text-amber-600" />
-            ) : result.type === 'error' ? (
-              <XCircle size={20} className="mt-0.5 shrink-0 text-red-600" />
-            ) : (
-              <CheckCircle2 size={20} className="mt-0.5 shrink-0 text-emerald-600" />
-            )}
+            <XCircle size={20} className="mt-0.5 shrink-0 text-rose-600" />
 
-            <p className="flex-1 text-sm text-slate-700">
-              {result.message}
-            </p>
+            <div className="flex-1">
+              <p className="text-sm font-semibold text-rose-800 dark:text-rose-300">
+                Could not load PCs
+              </p>
+
+              <p className="mt-1 text-sm text-rose-700 dark:text-rose-300">
+                {error}
+              </p>
+            </div>
 
             <button
               type="button"
-              onClick={() => setResult(null)}
-              aria-label="Dismiss message"
-              className="text-slate-500 hover:text-slate-800"
+              onClick={loadPCs}
+              className="text-sm font-semibold text-rose-700 underline dark:text-rose-300"
             >
-              <X size={18} />
+              Retry
             </button>
           </div>
         )}
 
-        {/* ACTION HISTORY */}
+        {/* PC TABLE */}
 
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center gap-3 border-b border-slate-200 p-5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
-              <Clock size={20} />
-            </div>
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
+              <tr>
+                <th scope="col" className="w-12 px-5 py-4">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    ref={element => {
+                      if (element) {
+                        element.indeterminate = someSelected
+                      }
+                    }}
+                    onChange={toggleVisiblePCs}
+                    disabled={loading || processing || visibleIds.length === 0}
+                    aria-label="Select all visible PCs"
+                    className="h-4 w-4 cursor-pointer accent-blue-600"
+                  />
+                </th>
 
-            <div>
-              <h2 className="font-bold text-slate-900">
-                Recent Action History
-              </h2>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  PC Name
+                </th>
 
-              <p className="mt-1 text-sm text-slate-500">
-                Recent power requests from this session.
-              </p>
-            </div>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  IP Address
+                </th>
+
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Location
+                </th>
+
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Status
+                </th>
+              </tr>
+            </thead>
+
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-12 text-center">
+                    <div className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+                      <RefreshCw size={18} className="animate-spin" />
+                      Loading laboratory PCs...
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredPCs.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-12 text-center">
+                    <div
+                      className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl ${brandIconBox}`}
+                    >
+                      <Computer size={27} strokeWidth={1.8} />
+                    </div>
+
+                    <p className="font-semibold text-slate-800 dark:text-slate-200">
+                      No PCs found
+                    </p>
+
+                    <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                      {search
+                        ? 'Try a different search term.'
+                        : 'No computers are available from the backend.'}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                filteredPCs.map(pc => {
+                  const status = getStatus(pc)
+                  const id = String(pc.id)
+                  const isSelected = selectedIds.includes(id)
+
+                  return (
+                    <tr
+                      key={id}
+                      onClick={() => togglePC(pc.id)}
+                      onKeyDown={event => {
+                        if (
+                          event.key === 'Enter' ||
+                          event.key === ' '
+                        ) {
+                          event.preventDefault()
+                          togglePC(pc.id)
+                        }
+                      }}
+                      tabIndex={0}
+                      aria-selected={isSelected}
+                      className={`
+                        cursor-pointer outline-none transition-all duration-200
+                        hover:bg-blue-50 dark:hover:bg-slate-700/50
+                        focus-visible:ring-2 focus-visible:ring-inset
+                        focus-visible:ring-blue-500
+                        ${
+                          isSelected
+                            ? 'bg-blue-50/80 dark:bg-blue-500/15'
+                            : 'bg-white dark:bg-slate-800'
+                        }
+                      `}
+                    >
+                      <td className="px-5 py-4">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onClick={event => event.stopPropagation()}
+                          onChange={() => togglePC(pc.id)}
+                          aria-label={`Select ${pc.pc_name || 'PC'}`}
+                          className="h-4 w-4 cursor-pointer accent-blue-600"
+                        />
+                      </td>
+
+                      <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`
+                              flex h-9 w-9 shrink-0 items-center justify-center rounded-lg
+                              ${getPCIconStyle(pc)}
+                            `}
+                          >
+                            <Monitor size={18} strokeWidth={1.8} />
+                          </span>
+
+                          <div>
+                            <p>{pc.pc_name || 'Unnamed PC'}</p>
+
+                            <p className="mt-0.5 text-xs font-normal text-slate-400 dark:text-slate-500">
+                              ID: {pc.id}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                        {pc.ip_address || 'Not available'}
+                      </td>
+
+                      <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-2">
+                          <MapPin size={15} className="text-violet-500" />
+                          {pc.location || 'Not assigned'}
+                        </span>
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <StatusBadge status={status} />
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* POWER ACTIONS */}
+
+        <div className="flex flex-col gap-4 border-t border-slate-100 bg-slate-50 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700 dark:bg-slate-700/30">
+          <div>
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              Power Actions
+            </p>
+
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {selectedIds.length === 0
+                ? 'Select one or more PCs to enable power actions.'
+                : `${selectedIds.length} PC(s) selected. ${selectedPCs.filter(pc => getStatus(pc) === 'Online').length} Online.`}
+            </p>
           </div>
 
-          {history.length === 0 ? (
-            <div className="px-5 py-10 text-center">
-              <Clock size={28} className="mx-auto text-slate-300" />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => handlePowerAction('restart')}
+              disabled={selectedIds.length === 0 || processing || loading}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-amber-200 bg-white px-5 py-2.5 text-sm font-semibold text-amber-700 transition hover:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-500/30 dark:bg-transparent dark:text-amber-300 dark:hover:bg-amber-500/10"
+            >
+              {processing && action === 'restart' ? (
+                <RefreshCw size={16} className="animate-spin" />
+              ) : (
+                <RotateCcw size={16} />
+              )}
 
-              <p className="mt-3 text-sm font-semibold text-slate-700">
-                No actions recorded yet
-              </p>
+              {processing && action === 'restart'
+                ? 'Processing...'
+                : 'Restart Selected'}
+            </button>
 
-              <p className="mt-1 text-sm text-slate-500">
-                Power requests will appear here after they are accepted.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {history.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex items-start gap-3">
-                    <div
-                      className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                        entry.action === 'shutdown'
-                          ? 'bg-red-50 text-red-600'
-                          : 'bg-amber-50 text-amber-600'
-                      }`}
-                    >
-                      {entry.action === 'shutdown' ? (
-                        <Power size={18} />
-                      ) : (
-                        <RotateCcw size={18} />
-                      )}
-                    </div>
+            <button
+              type="button"
+              onClick={() => handlePowerAction('shutdown')}
+              disabled={selectedIds.length === 0 || processing || loading}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 dark:focus:ring-offset-slate-800"
+            >
+              {processing && action === 'shutdown' ? (
+                <RefreshCw size={16} className="animate-spin" />
+              ) : (
+                <Power size={16} />
+              )}
 
-                    <div>
-                      <p className="font-semibold capitalize text-slate-900">
-                        {entry.action} — {entry.pc_name}
-                      </p>
+              {processing && action === 'shutdown'
+                ? 'Processing...'
+                : 'Shutdown Selected'}
+            </button>
+          </div>
+        </div>
+      </section>
 
-                      <p className="mt-1 text-sm text-slate-500">
-                        {entry.ip_address || 'IP unavailable'}
-                      </p>
+      {/* ACTION HISTORY */}
 
-                      <p className="mt-1 text-xs text-slate-400">
-                        {entry.time}
-                      </p>
-                    </div>
-                  </div>
-
-                  <span className="w-fit rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                    {entry.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* SECURITY FOOTER */}
-
-        <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4">
-          <ShieldCheck size={20} className="mt-0.5 shrink-0 text-slate-500" />
+      <section className={`overflow-hidden ${commonCard}`}>
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5 sm:px-6 dark:border-slate-700">
+          <div
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+          >
+            <Clock size={22} strokeWidth={1.9} />
+          </div>
 
           <div>
-            <p className="text-sm font-semibold text-slate-800">
-              Remote Management Notice
-            </p>
-
-            <p className="mt-1 text-sm leading-6 text-slate-500">
-              Only manage authorized laboratory computers. A successful API
-              response confirms that the request was accepted; it does not
-              independently confirm that the computer has completed the action.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* CONFIRMATION MODAL */}
-
-      {action && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !processing) {
-              setAction(null)
-            }
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="power-confirm-title"
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
-          >
-            <div
-              className={`flex h-12 w-12 items-center justify-center rounded-xl ${
-                action === 'shutdown'
-                  ? 'bg-red-50 text-red-600'
-                  : 'bg-amber-50 text-amber-600'
-              }`}
-            >
-              {action === 'shutdown' ? (
-                <Power size={24} />
-              ) : (
-                <RotateCcw size={24} />
-              )}
-            </div>
-
-            <h2
-              id="power-confirm-title"
-              className="mt-4 text-xl font-bold text-slate-900"
-            >
-              Confirm {action === 'shutdown' ? 'Shutdown' : 'Restart'}
+            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              Recent Action History
             </h2>
 
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              You selected{' '}
-              <strong>{selectedPCs[0]?.pc_name || 'one PC'}</strong>.
-              Are you sure you want to send the{' '}
-              {action === 'shutdown' ? 'shutdown' : 'restart'} request?
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Recent power requests from this session.
             </p>
-
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
-              <p className="text-sm font-semibold text-amber-900">
-                Please confirm carefully
-              </p>
-
-              <p className="mt-1 text-sm leading-6 text-amber-800">
-                This action can interrupt the selected computer and its user.
-                Save any work before continuing.
-              </p>
-            </div>
-
-            <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={() => setAction(null)}
-                disabled={processing}
-                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={confirmAction}
-                disabled={processing}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition disabled:opacity-50 ${
-                  action === 'shutdown'
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-amber-600 hover:bg-amber-700'
-                }`}
-              >
-                {processing && (
-                  <RefreshCw size={16} className="animate-spin" />
-                )}
-
-                {processing
-                  ? 'Processing...'
-                  : `Confirm ${action === 'shutdown' ? 'Shutdown' : 'Restart'}`}
-              </button>
-            </div>
           </div>
         </div>
-      )}
-    </div>
+
+        {history.length === 0 ? (
+          <div className="px-5 py-12 text-center">
+            <div
+              className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl ${brandIconBox}`}
+            >
+              <Clock size={27} strokeWidth={1.8} />
+            </div>
+
+            <p className="font-semibold text-slate-800 dark:text-slate-200">
+              No actions recorded yet
+            </p>
+
+            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+              Power requests will appear here after they are sent.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-700">
+            {history.map(entry => (
+              <div
+                key={entry.id}
+                className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+              >
+                <div className="flex items-start gap-3">
+                  <span
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                      entry.status === 'Failed'
+                        ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400'
+                        : entry.action === 'shutdown'
+                          ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400'
+                          : 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
+                    }`}
+                  >
+                    {entry.action === 'shutdown' ? (
+                      <Power size={18} />
+                    ) : (
+                      <RotateCcw size={18} />
+                    )}
+                  </span>
+
+                  <div>
+                    <p className="font-semibold capitalize text-slate-800 dark:text-slate-200">
+                      {entry.action} — {entry.pc_name}
+                    </p>
+
+                    <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                      {entry.ip_address || 'IP unavailable'}
+                    </p>
+
+                    {entry.message && (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {entry.message}
+                      </p>
+                    )}
+
+                    <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                      {entry.time}
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+                    entry.status === 'Failed'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      entry.status === 'Failed'
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+
+                  {entry.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* SECURITY FOOTER */}
+
+      <section className={`flex items-start gap-3 p-4 ${commonCard}`}>
+        <ShieldCheck
+          size={20}
+          className="mt-0.5 shrink-0 text-slate-500 dark:text-slate-400"
+        />
+
+        <div>
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            Remote Management Notice
+          </p>
+
+          <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
+            Only manage authorized laboratory computers. A successful API
+            response confirms that the request was accepted; it does not
+            independently confirm that the computer has completed the action.
+          </p>
+        </div>
+      </section>
+
+    </main>
   )
 }
 

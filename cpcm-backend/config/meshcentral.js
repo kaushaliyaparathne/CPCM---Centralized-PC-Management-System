@@ -1,302 +1,343 @@
 
-const db = require('./db');
+'use strict';
 
-// Validate IPv4 address.
-function isValidIPv4(ip) {
-  if (typeof ip !== 'string') {
-    return false;
-  }
+const WELCOME_TITLE = 'CPCM System';
 
-  const parts = ip.split('.');
+const WELCOME_MESSAGE =
+    'Welcome to CPCM System! Your computer has been successfully connected to the Centralized PC Management System.';
 
-  if (parts.length !== 4) {
-    return false;
-  }
+const COMMAND_TIMEOUT = 30000;
 
-  return parts.every((part) => {
-    if (!/^\d{1,3}$/.test(part)) {
-      return false;
+const REMOTE_SCRIPT_DIR = 'C:\\ProgramData\\CPCM';
+const REMOTE_SCRIPT_FILE = 'welcome-notification.ps1';
+
+function psQuote(value) {
+    return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function encodePowerShell(script) {
+    return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+function createNotificationScript() {
+    return String.raw`
+$ErrorActionPreference = 'Stop'
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$title = ${psQuote(WELCOME_TITLE)}
+$message = ${psQuote(WELCOME_MESSAGE)}
+
+$notify = $null
+
+try {
+    $notify = New-Object System.Windows.Forms.NotifyIcon
+    $notify.Icon = [System.Drawing.SystemIcons]::Information
+    $notify.Visible = $true
+    $notify.BalloonTipTitle = $title
+    $notify.BalloonTipText = $message
+    $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+    $notify.ShowBalloonTip(10000)
+
+    [System.Windows.Forms.MessageBox]::Show(
+        $message,
+        $title,
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Information
+    ) | Out-Null
+}
+finally {
+    if ($notify) {
+        $notify.Visible = $false
+        $notify.Dispose()
+    }
+}
+`;
+}
+
+function createRemoteScript(taskName, encodedNotification) {
+    return String.raw`
+$ErrorActionPreference = 'Stop'
+
+try {
+    $computer = Get-CimInstance Win32_ComputerSystem
+    $loggedUser = $computer.UserName
+
+    if ([string]::IsNullOrWhiteSpace($loggedUser)) {
+        Write-Output 'CPCM_NOTIFY_SKIPPED_NO_LOGGED_IN_USER'
+        exit 0
     }
 
-    const number = Number(part);
-    return number >= 0 && number <= 255;
-  });
-}
+    $taskName = ${psQuote(taskName)}
+    $scriptDir = ${psQuote(REMOTE_SCRIPT_DIR)}
+    $scriptPath = Join-Path $scriptDir ${psQuote(REMOTE_SCRIPT_FILE)}
+    $encoded = '${encodedNotification}'
 
-// Extract IPv4 address from MeshCentral node.host.
-function getIPv4Address(host) {
-  if (!host) {
-    return null;
-  }
-
-  let rawIpAddress = String(host)
-    .split('%')[0]
-    .trim();
-
-  if (
-    rawIpAddress.startsWith('[') &&
-    rawIpAddress.includes(']')
-  ) {
-    rawIpAddress = rawIpAddress.slice(
-      1,
-      rawIpAddress.indexOf(']')
-    );
-  }
-
-  return isValidIPv4(rawIpAddress)
-    ? rawIpAddress
-    : null;
-}
-
-// Find a connection value in the returned device data.
-// The exact field must be confirmed from the diagnostic output.
-function getConnectionValue(device) {
-  const node = device?.node || {};
-
-  const candidates = [
-    node.conn,
-    device?.conn,
-    node.connection,
-    device?.connection
-  ];
-
-  for (const value of candidates) {
-    if (
-      value !== undefined &&
-      value !== null &&
-      value !== ''
-    ) {
-      return value;
+    if (-not (Test-Path $scriptDir)) {
+        New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
     }
-  }
 
-  return undefined;
+    $scriptText = [System.Text.Encoding]::Unicode.GetString(
+        [System.Convert]::FromBase64String($encoded)
+    )
+
+    Set-Content -Path $scriptPath -Value $scriptText -Encoding UTF8 -Force
+
+    $actionArgument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '"'
+
+    $action = New-ScheduledTaskAction @{
+        Execute = 'powershell.exe'
+        Argument = $actionArgument
+    }
+
+    $principal = New-ScheduledTaskPrincipal @{
+        UserId = $loggedUser
+        LogonType = 'Interactive'
+        RunLevel = 'Limited'
+    }
+
+    $settings = New-ScheduledTaskSettingsSet @{
+        AllowStartIfOnBatteries = $true
+        DontStopIfGoingOnBatteries = $true
+        ExecutionTimeLimit = (New-TimeSpan -Minutes 2)
+    }
+
+    Register-ScheduledTask @{
+        TaskName = $taskName
+        Action = $action
+        Principal = $principal
+        Settings = $settings
+        Force = $true
+    } | Out-Null
+
+    Start-ScheduledTask -TaskName $taskName
+
+    Write-Output 'CPCM_WELCOME_NOTIFICATION_STARTED'
+}
+catch {
+    Write-Output ('CPCM_NOTIFY_ERROR: ' + $_.Exception.Message)
+    exit 1
+}
+`;
 }
 
-// Determine device status.
-function getDeviceStatus(conn, previousStatus) {
-  if (
-    conn === undefined ||
-    conn === null ||
-    conn === ''
-  ) {
-    // Do not overwrite a status when connection
-    // information is unavailable.
-    return previousStatus || 'unknown';
-  }
+async function sendWelcomeNotification(session, nodeId, pcName) {
+    try {
+        if (!session) {
+            return {
+                success: false,
+                reason: 'MeshCentral session is missing'
+            };
+        }
 
-  const connectionValue = Number(conn);
+        if (!nodeId) {
+            return {
+                success: false,
+                reason: 'PC node ID is missing'
+            };
+        }
 
-  if (!Number.isFinite(connectionValue)) {
-    return previousStatus || 'unknown';
-  }
+        const safeNodeId = String(nodeId)
+            .replace(/[^a-zA-Z0-9_-]/g, '_')
+            .slice(0, 80);
 
-  return (connectionValue & 1) === 1
-    ? 'online'
-    : 'offline';
+        const taskName = `CPCM-Welcome-${safeNodeId}`;
+
+        const notificationScript = createNotificationScript();
+        const encodedNotification = encodePowerShell(notificationScript);
+
+        const remoteScript = createRemoteScript(
+            taskName,
+            encodedNotification
+        );
+
+        const encodedCommand = encodePowerShell(remoteScript);
+
+        const remoteCommand =
+            'powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' +
+            encodedCommand;
+
+        console.log(
+            `[CPCM Welcome] Sending notification to ${pcName || nodeId}`
+        );
+
+        const result = await session.run_command(
+            nodeId,
+            remoteCommand,
+            { powershell: true },
+            COMMAND_TIMEOUT
+        );
+
+        console.log(
+            `[CPCM Welcome] Remote command returned for ${pcName || nodeId}`
+        );
+
+        return {
+            success: true,
+            pcName: pcName || nodeId,
+            output: result
+        };
+
+    } catch (error) {
+        console.error(
+            `[CPCM Welcome] Failed for ${pcName || nodeId}:`,
+            error.message
+        );
+
+        return {
+            success: false,
+            pcName: pcName || nodeId,
+            reason: error.message
+        };
+    }
 }
+
+// ==================================================
+// MESHCENTRAL SESSION
+// ==================================================
+
+async function createSession() {
+    const { Session } = require('libmeshctrl');
+
+    const url = process.env.MESHCENTRAL_URL;
+    const user = process.env.MESHCENTRAL_USER;
+    const password = process.env.MESHCENTRAL_PASSWORD;
+
+    if (!url || !user || !password) {
+        throw new Error(
+            'MeshCentral configuration is missing. Check .env file.'
+        );
+    }
+
+    return await Session.create(url, {
+        user,
+        password,
+        ...(process.env.MESHCENTRAL_DOMAIN
+            ? { domain: process.env.MESHCENTRAL_DOMAIN }
+            : {})
+    });
+}
+
+
+// ==================================================
+// SYNC MESHCENTRAL DEVICES
+// ==================================================
 
 async function syncMeshCentralDevices() {
-  let session;
+    const backupSync = require('./meshcentral-backup');
 
-  try {
-    const required = [
-      'MESHCENTRAL_URL',
-      'MESHCENTRAL_USER',
-      'MESHCENTRAL_PASSWORD',
-      'MESHCENTRAL_GROUP'
-    ];
+    return await backupSync.syncMeshCentralDevices();
+}
 
-    const missing = required.filter(
-      (key) => !process.env[key]
-    );
 
-    if (missing.length > 0) {
-      throw new Error(
-        `Missing MeshCentral settings: ${missing.join(', ')}`
-      );
-    }
+// ==================================================
+// VALIDATE IPV4
+// ==================================================
 
-    const { Session } = await import('libmeshctrl');
+function isValidIPv4(ip) {
+    if (typeof ip !== 'string') return false;
 
-    session = await Session.create(
-      process.env.MESHCENTRAL_URL,
-      {
-        user: process.env.MESHCENTRAL_USER,
-        password: process.env.MESHCENTRAL_PASSWORD,
-        ...(process.env.MESHCENTRAL_DOMAIN
-          ? { domain: process.env.MESHCENTRAL_DOMAIN }
-          : {})
-      }
-    );
+    const value = ip.trim();
 
-    const devices = await session.list_devices({
-      details: true,
-      group: process.env.MESHCENTRAL_GROUP
+    const parts = value.split('.');
+
+    if (parts.length !== 4) return false;
+
+    return parts.every(part => {
+        if (!/^\d+$/.test(part)) return false;
+
+        const number = Number(part);
+
+        return number >= 0 && number <= 255;
     });
+}
 
-    console.log(
-      'MeshCentral devices found:',
-      devices.length
-    );
 
-    // Diagnostic output to inspect actual MeshCentral fields.
-    console.log(
-      'FULL MESHCENTRAL DEVICE DATA:',
-      JSON.stringify(devices, null, 2)
-    );
+// ==================================================
+// REFRESH DEVICE IP
+// ==================================================
 
-    let synced = 0;
+async function refreshDeviceIP(nodeId, session) {
+    if (!nodeId || !session) {
+        return {
+            success: false,
+            reason: 'invalid_parameters'
+        };
+    }
 
-    for (const device of devices) {
-      const node = device.node;
+    const db = require('./db');
 
-      if (!node?._id || !node.name) {
+    try {
+        const result = await session.device_info(nodeId);
+
+        const node = result?.node;
+
+        if (!node) {
+            return {
+                success: false,
+                reason: 'not_registered'
+            };
+        }
+
+        if (node.conn === 0) {
+            return {
+                success: false,
+                reason: 'agent_offline'
+            };
+        }
+
+        const possibleIPs = [
+            node.host,
+            node.ip,
+            node.address,
+            node.lastaddr
+        ];
+
+        const ipAddress = possibleIPs.find(isValidIPv4);
+
+        if (!ipAddress) {
+            return {
+                success: false,
+                reason: 'no_ip'
+            };
+        }
+
+        await db.promise().query(
+            `UPDATE pcs
+             SET ip_address = ?
+             WHERE meshcentral_node_id = ?`,
+            [ipAddress, nodeId]
+        );
+
         console.log(
-          'Skipping device: missing node ID or name.'
-        );
-        continue;
-      }
-
-      const pcName = node.name;
-      const nodeId = node._id;
-      const os = node.osdesc || 'Unknown';
-      const ipAddress = getIPv4Address(node.host);
-
-      const connectionValue = getConnectionValue(device);
-
-      console.log('------------------------------');
-      console.log('PC Name:', pcName);
-      console.log('Node ID:', nodeId);
-      console.log('Host:', node.host);
-      console.log('Detected IP:', ipAddress);
-      console.log('Connection value:', connectionValue);
-
-      // Find existing PC.
-      const [existing] = await db.query(
-        `SELECT id, status, last_seen
-         FROM pcs
-         WHERE meshcentral_node_id = ?
-         LIMIT 1`,
-        [nodeId]
-      );
-
-      const previousStatus =
-        existing.length > 0
-          ? existing[0].status
-          : 'unknown';
-
-      const status = getDeviceStatus(
-        connectionValue,
-        previousStatus
-      );
-
-      // Get last connection time.
-      const lastConnectTime = Number(
-        device.lastConnect?.time
-      );
-
-      const lastSeenMs =
-        Number.isFinite(lastConnectTime) &&
-        lastConnectTime > 0
-          ? lastConnectTime
-          : null;
-
-      if (existing.length > 0) {
-        await db.query(
-          `UPDATE pcs
-           SET pc_name = ?,
-               ip_address = COALESCE(?, ip_address),
-               os = ?,
-               status = ?,
-               last_seen = COALESCE(
-                 FROM_UNIXTIME(? / 1000),
-                 last_seen
-               )
-           WHERE meshcentral_node_id = ?`,
-          [
-            pcName,
-            ipAddress,
-            os,
-            status,
-            lastSeenMs,
-            nodeId
-          ]
+            `PC IP updated: ${node.name || nodeId} -> ${ipAddress}`
         );
 
-        console.log(`Updated PC: ${pcName}`);
-      } else {
-        await db.query(
-          `INSERT INTO pcs
-           (
-             pc_name,
-             ip_address,
-             location,
-             os,
-             status,
-             meshcentral_node_id,
-             last_seen
-           )
-           VALUES (?, ?, ?, ?, ?, ?, 
-             FROM_UNIXTIME(? / 1000)
-           )`,
-          [
-            pcName,
-            ipAddress || 'Unknown',
-            'Computer Lab 01',
-            os,
-            status,
+        return {
+            success: true,
             nodeId,
-            lastSeenMs
-          ]
-        );
+            ipAddress
+        };
 
-        console.log(`Registered new PC: ${pcName}`);
-      }
+    } catch (error) {
+        if (
+            error.message &&
+            error.message.toLowerCase().includes('invalid device')
+        ) {
+            return {
+                success: false,
+                reason: 'not_registered'
+            };
+        }
 
-      synced++;
-
-      console.log(
-        `SYNC RESULT: ${pcName} | ` +
-        `IP: ${ipAddress || 'Existing IP preserved'} | ` +
-        `Status: ${status}`
-      );
-
-      console.log('------------------------------');
+        throw error;
     }
-
-    console.log(
-      `MeshCentral synchronization completed. ` +
-      `Total: ${devices.length}, Synced: ${synced}`
-    );
-
-    return {
-      total: devices.length,
-      synced
-    };
-
-  } catch (error) {
-    console.error(
-      'MeshCentral synchronization error:',
-      error.message
-    );
-
-    throw error;
-
-  } finally {
-    if (session) {
-      try {
-        session.close();
-      } catch (error) {
-        console.error(
-          'MeshCentral session close error:',
-          error.message
-        );
-      }
-    }
-  }
 }
 
 module.exports = {
-  syncMeshCentralDevices
+    createSession,
+    syncMeshCentralDevices,
+    refreshDeviceIP,
+    sendWelcomeNotification
 };

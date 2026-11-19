@@ -1,10 +1,11 @@
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   LogOut,
-  Bell,
   ShieldCheck,
   RefreshCw,
+  CalendarDays,
+  Clock,
 } from 'lucide-react'
 
 function Topbar({
@@ -14,6 +15,16 @@ function Topbar({
   adminName = 'Administrator',
 }) {
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [currentTime, setCurrentTime] = useState(new Date())
+
+  // Update date and time every second
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentTime(new Date())
+    }, 1000)
+
+    return () => clearInterval(timer)
+  }, [])
 
   const initials = adminName
     .split(' ')
@@ -22,6 +33,19 @@ function Topbar({
     .map((part) => part[0])
     .join('')
     .toUpperCase()
+
+  const formattedDate = currentTime.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  })
+
+  const formattedTime = currentTime.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  })
 
   const handleRefresh = async () => {
     if (isRefreshing) return
@@ -43,6 +67,7 @@ function Topbar({
 
   return (
     <header className="sticky top-0 z-30 flex min-h-[76px] w-full items-center justify-between gap-3 border-b border-cyan-300/15 bg-gradient-to-r from-slate-950 via-blue-950 to-indigo-950 px-4 py-3 text-white shadow-lg shadow-blue-950/20 backdrop-blur-2xl sm:px-6 lg:px-8">
+
       {/* Page Title */}
       <div className="min-w-0 flex-1">
         <h1 className="flex min-w-0 items-center gap-2 text-lg font-bold sm:text-2xl">
@@ -64,6 +89,26 @@ function Topbar({
 
       {/* Header Actions */}
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+
+        {/* Live Date and Time */}
+        <div className="hidden items-center gap-3 rounded-xl border border-cyan-300/20 bg-white/[0.07] px-3 py-2 backdrop-blur-lg sm:flex">
+
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-400/10 text-cyan-300">
+            <CalendarDays size={17} />
+          </div>
+
+          <div>
+            <p className="text-xs font-medium text-slate-300">
+              {formattedDate}
+            </p>
+
+            <p className="mt-0.5 flex items-center gap-1.5 text-sm font-bold tabular-nums text-cyan-200">
+              <Clock size={13} />
+              {formattedTime}
+            </p>
+          </div>
+        </div>
+
         {/* Refresh Button */}
         <button
           type="button"
@@ -78,23 +123,6 @@ function Topbar({
             strokeWidth={1.8}
             className={isRefreshing ? 'animate-spin' : ''}
           />
-        </button>
-
-        {/* Notifications */}
-        <button
-          type="button"
-          aria-label="Notifications"
-          title="Notifications"
-          onClick={() => {
-            window.alert(
-              'Notifications will be available when alerts are implemented.'
-            )
-          }}
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/20 bg-white/[0.07] text-cyan-100 backdrop-blur-lg transition hover:border-cyan-300/50 hover:bg-cyan-300/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-400"
-        >
-          <Bell size={19} strokeWidth={1.8} />
-
-          <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-cyan-300 ring-2 ring-blue-950" />
         </button>
 
         {/* Admin Profile */}
@@ -129,6 +157,7 @@ function Topbar({
           <LogOut size={17} />
           <span>Logout</span>
         </button>
+
       </div>
     </header>
   )

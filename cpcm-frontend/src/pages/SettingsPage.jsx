@@ -1,7 +1,7 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+
 import {
-  Settings,
   Server,
   RefreshCw,
   Database,
@@ -18,18 +18,25 @@ import {
   Monitor,
   Info,
   Wifi,
-  HardDrive,
   RotateCw,
   Globe,
   Layers,
   Code,
   Table,
+  Timer,
+  ToggleRight,
 } from 'lucide-react'
+
+// ==================================================
+// CONFIGURATION
+// ==================================================
 
 const DEFAULT_API_URL =
   import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
 const SETTINGS_KEY = 'cpcm-system-settings'
+const MAX_BACKUP_SIZE = 200 * 1024 * 1024
+const CONNECTION_CHECK_INTERVAL = 5000
 
 const DEFAULT_SETTINGS = {
   apiUrl: DEFAULT_API_URL,
@@ -38,11 +45,72 @@ const DEFAULT_SETTINGS = {
   confirmActions: true,
 }
 
-const cardClass =
-  'rounded-2xl border border-slate-200 bg-white p-6 shadow-sm'
+// ==================================================
+// COMMON DESIGN
+// ==================================================
+
+const commonCard =
+  'rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800'
+
+const brandIconBox =
+  'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'
 
 const inputClass =
-  'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10'
+  'w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-blue-500/20'
+
+const primaryButtonClass =
+  'inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-slate-800'
+
+const secondaryButtonClass =
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+
+// ==================================================
+// STAT CARD STYLES
+// ==================================================
+
+const statStyles = {
+  blue: {
+    card: 'border-blue-100 bg-blue-50 dark:border-blue-500/20 dark:bg-blue-500/10',
+    icon: 'bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    text: 'text-blue-700 dark:text-blue-300',
+  },
+  green: {
+    card: 'border-emerald-100 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10',
+    icon: 'bg-white text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    text: 'text-emerald-700 dark:text-emerald-300',
+  },
+  amber: {
+    card: 'border-amber-100 bg-amber-50 dark:border-amber-500/20 dark:bg-amber-500/10',
+    icon: 'bg-white text-amber-600 dark:bg-amber-500/20 dark:text-amber-300',
+    text: 'text-amber-700 dark:text-amber-300',
+  },
+  red: {
+    card: 'border-rose-100 bg-rose-50 dark:border-rose-500/20 dark:bg-rose-500/10',
+    icon: 'bg-white text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    text: 'text-rose-700 dark:text-rose-300',
+  },
+  violet: {
+    card: 'border-violet-100 bg-violet-50 dark:border-violet-500/20 dark:bg-violet-500/10',
+    icon: 'bg-white text-violet-600 dark:bg-violet-500/20 dark:text-violet-300',
+    text: 'text-violet-700 dark:text-violet-300',
+  },
+}
+
+const iconBoxStyles = {
+  blue: brandIconBox,
+  green:
+    'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400',
+  amber:
+    'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400',
+  violet:
+    'bg-violet-50 text-violet-600 dark:bg-violet-500/10 dark:text-violet-400',
+  slate:
+    'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300',
+}
+
+// ==================================================
+// SETTINGS HELPERS
+// ==================================================
 
 function readSettings() {
   try {
@@ -59,35 +127,64 @@ function readSettings() {
   }
 }
 
+function getDateFilename() {
+  const now = new Date()
+
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+
+  return `cpcm-backup-${year}-${month}-${day}.sql`
+}
+
+function getDownloadFilename(response) {
+  const disposition = response.headers.get('content-disposition')
+
+  if (disposition) {
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+
+    if (utf8Match?.[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1])
+      } catch {
+        // Use normal filename below.
+      }
+    }
+
+    const normalMatch = disposition.match(/filename="?([^";]+)"?/i)
+
+    if (normalMatch?.[1]) {
+      return normalMatch[1]
+    }
+  }
+
+  return getDateFilename()
+}
+
+// ==================================================
+// REUSABLE COMPONENTS
+// ==================================================
+
 function SectionHeader({
   icon: Icon,
   title,
   description,
   color = 'blue',
 }) {
-  const colors = {
-    blue: 'bg-blue-50 text-blue-600',
-    indigo: 'bg-indigo-50 text-indigo-600',
-    emerald: 'bg-emerald-50 text-emerald-600',
-    amber: 'bg-amber-50 text-amber-600',
-    sky: 'bg-sky-50 text-sky-600',
-    slate: 'bg-slate-100 text-slate-600',
-  }
-
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5 sm:px-6 dark:border-slate-700">
       <div
-        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${colors[color]}`}
+        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${iconBoxStyles[color]}`}
       >
-        <Icon size={22} />
+        <Icon size={22} strokeWidth={1.9} />
       </div>
 
       <div>
-        <h2 className="text-base font-semibold text-slate-800">
+        <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
           {title}
         </h2>
 
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           {description}
         </p>
       </div>
@@ -97,10 +194,14 @@ function SectionHeader({
 
 function StatusBadge({ status }) {
   const styles = {
-    connected: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
-    failed: 'bg-red-50 text-red-700 ring-red-600/20',
-    checking: 'bg-blue-50 text-blue-700 ring-blue-600/20',
-    idle: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+    connected:
+      'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400',
+    failed:
+      'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400',
+    checking:
+      'border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300',
+    idle:
+      'border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400',
   }
 
   const labels = {
@@ -121,12 +222,12 @@ function StatusBadge({ status }) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ring-inset ${
+      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${
         styles[status] || styles.idle
       }`}
     >
       <Icon
-        size={14}
+        size={13}
         className={status === 'checking' ? 'animate-spin' : ''}
       />
 
@@ -135,41 +236,77 @@ function StatusBadge({ status }) {
   )
 }
 
+function StatusCard({ title, value, note, icon: Icon, color }) {
+  const styles = statStyles[color] || statStyles.blue
+
+  return (
+    <article className={`rounded-xl border p-5 ${styles.card}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className={`text-sm font-medium ${styles.text}`}>
+            {title}
+          </p>
+
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {value}
+          </p>
+        </div>
+
+        <span
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${styles.icon}`}
+        >
+          <Icon size={22} strokeWidth={1.9} />
+        </span>
+      </div>
+
+      <p className="mt-4 text-xs text-slate-600 dark:text-slate-400">
+        {note}
+      </p>
+    </article>
+  )
+}
+
 function InfoRow({ icon: Icon, label, value }) {
   return (
     <div className="flex items-center justify-between gap-3 py-3">
-      <span className="flex items-center gap-2 text-sm text-slate-500">
+      <span className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
         <Icon size={16} />
         {label}
       </span>
 
-      <span className="text-right text-sm font-medium text-slate-800">
+      <span className="text-right text-sm font-medium text-slate-800 dark:text-slate-200">
         {value}
       </span>
     </div>
   )
 }
 
-// System Information Card
-function SystemInfoCard({ icon: Icon, label, value, detail }) {
+function SystemInfoCard({
+  icon: Icon,
+  label,
+  value,
+  detail,
+}) {
   return (
-    <div className="group rounded-xl border border-slate-200 bg-white p-4 transition hover:border-blue-200 hover:shadow-sm">
+    <div className="rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:bg-blue-50/50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700/40">
       <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-50 text-slate-600 transition group-hover:bg-blue-50 group-hover:text-blue-600">
-          <Icon size={20} />
+        <div
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+        >
+          <Icon size={20} strokeWidth={1.8} />
         </div>
 
         <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {label}
           </p>
 
-          <p className="mt-1 truncate text-sm font-semibold text-slate-800">
+          <p className="mt-1 truncate text-sm font-semibold text-slate-800 dark:text-slate-200">
             {value}
           </p>
 
           {detail && (
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
               {detail}
             </p>
           )}
@@ -179,25 +316,54 @@ function SystemInfoCard({ icon: Icon, label, value, detail }) {
   )
 }
 
+// ==================================================
+// MAIN SETTINGS PAGE
+// ==================================================
+
 function SettingsPage({ onRefresh, authToken }) {
   const [settings, setSettings] = useState(readSettings)
 
-  const [connectionStatus, setConnectionStatus] = useState('idle')
-  const [connectionMessage, setConnectionMessage] = useState('')
+  const [connectionStatus, setConnectionStatus] = useState('checking')
+  const [connectionMessage, setConnectionMessage] = useState('Checking backend connection...')
 
-  const [meshStatus, setMeshStatus] = useState('idle')
-  const [meshMessage, setMeshMessage] = useState('')
+  const [meshStatus, setMeshStatus] = useState(
+    authToken ? 'checking' : 'idle',
+  )
+  const [meshMessage, setMeshMessage] = useState(
+    authToken
+      ? 'Checking MeshCentral connection...'
+      : 'Please log in to check MeshCentral.',
+  )
 
   const [saving, setSaving] = useState(false)
   const [meshLoading, setMeshLoading] = useState(false)
   const [syncLoading, setSyncLoading] = useState(false)
+
   const [backupLoading, setBackupLoading] = useState(false)
   const [restoreLoading, setRestoreLoading] = useState(false)
 
   const [message, setMessage] = useState(null)
 
+  const [backendMonitoring, setBackendMonitoring] = useState(true)
+  const [meshMonitoring, setMeshMonitoring] = useState(true)
+
+  const backendCheckRef = useRef(false)
+  const meshCheckRef = useRef(false)
+
+  const onRefreshRef = useRef(onRefresh)
+
+  useEffect(() => {
+    onRefreshRef.current = onRefresh
+  }, [onRefresh])
+
+  // ==================================================
+  // API HELPERS
+  // ==================================================
+
   const getApiUrl = () =>
-    settings.apiUrl.trim().replace(/\/+$/, '')
+    String(settings.apiUrl || DEFAULT_API_URL)
+      .trim()
+      .replace(/\/+$/, '')
 
   const getAuthHeaders = () => {
     if (!authToken) {
@@ -207,8 +373,8 @@ function SettingsPage({ onRefresh, authToken }) {
     }
 
     return {
-      Accept: 'application/json',
       Authorization: `Bearer ${authToken}`,
+      Accept: 'application/json',
     }
   }
 
@@ -217,13 +383,16 @@ function SettingsPage({ onRefresh, authToken }) {
   }
 
   const updateSetting = (key, value) => {
-    setSettings(current => ({
+    setSettings((current) => ({
       ...current,
       [key]: value,
     }))
   }
 
-  // Automatic PC inventory refresh
+  // ==================================================
+  // AUTOMATIC PC INVENTORY REFRESH
+  // ==================================================
+
   useEffect(() => {
     if (!settings.autoRefresh) return undefined
 
@@ -234,20 +403,24 @@ function SettingsPage({ onRefresh, authToken }) {
     }
 
     const timer = window.setInterval(() => {
-      if (typeof onRefresh === 'function') {
-        Promise.resolve(onRefresh()).catch(() => {})
+      if (typeof onRefreshRef.current === 'function') {
+        Promise.resolve(onRefreshRef.current()).catch((error) => {
+          console.error(
+            'Automatic inventory refresh error:',
+            error,
+          )
+        })
       }
     }, interval * 1000)
 
     return () => window.clearInterval(timer)
-  }, [
-    settings.autoRefresh,
-    settings.refreshInterval,
-    onRefresh,
-  ])
+  }, [settings.autoRefresh, settings.refreshInterval])
 
-  // Save settings
-  const handleSave = event => {
+  // ==================================================
+  // SAVE SETTINGS
+  // ==================================================
+
+  const handleSave = (event) => {
     event.preventDefault()
     setMessage(null)
 
@@ -288,22 +461,37 @@ function SettingsPage({ onRefresh, authToken }) {
       setSettings(nextSettings)
 
       showMessage('success', 'Settings saved successfully.')
-    } catch {
+    } catch (error) {
+      console.error('Settings save error:', error)
+
       showMessage('error', 'Unable to save settings.')
     } finally {
       setSaving(false)
     }
   }
 
-  // Test backend connection
-  const testConnection = async () => {
-    setConnectionStatus('checking')
-    setConnectionMessage('')
+  // ==================================================
+  // BACKEND CONNECTION CHECK
+  // ==================================================
+
+  const runBackendCheck = async (silent = false) => {
+    if (backendCheckRef.current) return
+
+    backendCheckRef.current = true
+
+    if (!silent) {
+      setConnectionStatus('checking')
+      setConnectionMessage('Checking backend connection...')
+    }
 
     try {
       const response = await fetch(`${getApiUrl()}/`, {
         method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
         signal: AbortSignal.timeout(8000),
+        cache: 'no-store',
       })
 
       if (!response.ok) {
@@ -313,22 +501,49 @@ function SettingsPage({ onRefresh, authToken }) {
       }
 
       setConnectionStatus('connected')
-
       setConnectionMessage(
-        'Backend server is reachable. Database connectivity is not verified by this test.',
+        'Backend is connected and responding successfully.',
       )
     } catch (error) {
+      console.error('Backend connection check failed:', error)
+
       setConnectionStatus('failed')
 
       setConnectionMessage(
         error.name === 'TimeoutError'
-          ? 'Connection timed out.'
-          : error.message || 'Backend connection failed.',
+          ? 'Backend connection timed out.'
+          : 'Backend is disconnected. Retrying automatically.',
       )
+    } finally {
+      backendCheckRef.current = false
     }
   }
 
-  // Manual PC inventory refresh
+  const testConnection = async () => {
+    setBackendMonitoring(true)
+    await runBackendCheck(false)
+  }
+
+  // ==================================================
+  // AUTOMATIC BACKEND MONITORING
+  // ==================================================
+
+  useEffect(() => {
+    if (!backendMonitoring) return undefined
+
+    runBackendCheck(true)
+
+    const timer = window.setInterval(() => {
+      runBackendCheck(true)
+    }, CONNECTION_CHECK_INTERVAL)
+
+    return () => window.clearInterval(timer)
+  }, [backendMonitoring, settings.apiUrl])
+
+  // ==================================================
+  // MANUAL PC INVENTORY REFRESH
+  // ==================================================
+
   const handleRefresh = async () => {
     if (typeof onRefresh !== 'function') {
       showMessage(
@@ -348,70 +563,102 @@ function SettingsPage({ onRefresh, authToken }) {
     } catch (error) {
       console.error('Inventory refresh error:', error)
 
-      showMessage(
-        'error',
-        'Unable to refresh PC inventory.',
-      )
+      showMessage('error', 'Unable to refresh PC inventory.')
     }
   }
 
-  // Test MeshCentral connection
-  const checkMeshCentral = async () => {
-    setMeshLoading(true)
-    setMeshStatus('checking')
-    setMeshMessage('')
+  // ==================================================
+  // MESHCENTRAL CONNECTION CHECK
+  // ==================================================
+
+  const runMeshCentralCheck = async (silent = false) => {
+    if (meshCheckRef.current) return
+
+    if (!authToken) {
+      setMeshStatus('idle')
+      setMeshMessage('Please log in to check MeshCentral.')
+      return
+    }
+
+    meshCheckRef.current = true
+
+    if (!silent) {
+      setMeshLoading(true)
+      setMeshStatus('checking')
+      setMeshMessage('Checking MeshCentral connection...')
+    }
 
     try {
       const response = await fetch(
         `${getApiUrl()}/api/meshcentral/status`,
         {
           method: 'GET',
-          headers: {
-            Accept: 'application/json',
-          },
+          headers: getAuthHeaders(),
           signal: AbortSignal.timeout(15000),
+          cache: 'no-store',
         },
       )
 
       const data = await response.json().catch(() => ({}))
 
-      if (!response.ok) {
+      if (!response.ok || data.connected !== true) {
         throw new Error(
-          data.message || `HTTP ${response.status}`,
-        )
-      }
-
-      const connected =
-        data.connected === true ||
-        data.status === 'connected'
-
-      if (!connected) {
-        throw new Error(
-          data.message || 'MeshCentral is not connected.',
+          data.message || `MeshCentral responded with HTTP ${response.status}.`,
         )
       }
 
       setMeshStatus('connected')
-
       setMeshMessage(
-        data.message || 'MeshCentral connection successful.',
+        'MeshCentral is connected and responding successfully.',
       )
     } catch (error) {
-      console.error('MeshCentral connection error:', error)
+      console.error(
+        'MeshCentral connection check failed:',
+        error,
+      )
 
       setMeshStatus('failed')
 
       setMeshMessage(
         error.name === 'TimeoutError'
-          ? 'MeshCentral connection timed out.'
-          : error.message || 'Unable to connect to MeshCentral.',
+          ? 'MeshCentral connection timed out. Retrying automatically.'
+          : error.message ||
+            'MeshCentral is disconnected. Retrying automatically.',
       )
     } finally {
-      setMeshLoading(false)
+      meshCheckRef.current = false
+
+      if (!silent) {
+        setMeshLoading(false)
+      }
     }
   }
 
-  // Synchronize MeshCentral devices
+  const checkMeshCentral = async () => {
+    setMeshMonitoring(true)
+    await runMeshCentralCheck(false)
+  }
+
+  // ==================================================
+  // AUTOMATIC MESHCENTRAL MONITORING
+  // ==================================================
+
+  useEffect(() => {
+    if (!meshMonitoring || !authToken) return undefined
+
+    runMeshCentralCheck(true)
+
+    const timer = window.setInterval(() => {
+      runMeshCentralCheck(true)
+    }, CONNECTION_CHECK_INTERVAL)
+
+    return () => window.clearInterval(timer)
+  }, [meshMonitoring, settings.apiUrl, authToken])
+
+  // ==================================================
+  // SYNCHRONIZE MESHCENTRAL DEVICES
+  // ==================================================
+
   const handleMeshSync = async () => {
     if (syncLoading || meshLoading) return
 
@@ -423,9 +670,7 @@ function SettingsPage({ onRefresh, authToken }) {
         `${getApiUrl()}/api/meshcentral/sync`,
         {
           method: 'POST',
-          headers: {
-            Accept: 'application/json',
-          },
+          headers: getAuthHeaders(),
           signal: AbortSignal.timeout(120000),
         },
       )
@@ -435,7 +680,7 @@ function SettingsPage({ onRefresh, authToken }) {
       if (!response.ok || data.success !== true) {
         throw new Error(
           data.message ||
-          `Synchronization failed (HTTP ${response.status}).`,
+            `Synchronization failed (HTTP ${response.status}).`,
         )
       }
 
@@ -453,9 +698,9 @@ function SettingsPage({ onRefresh, authToken }) {
         `MeshCentral synchronization completed. Total devices: ${total}, Synced devices: ${synced}.`,
       )
 
-      if (typeof onRefresh === 'function') {
+      if (typeof onRefreshRef.current === 'function') {
         try {
-          await onRefresh()
+          await onRefreshRef.current()
         } catch (refreshError) {
           console.error(
             'PC Inventory refresh failed:',
@@ -464,12 +709,15 @@ function SettingsPage({ onRefresh, authToken }) {
 
           showMessage(
             'error',
-            `Devices synchronized successfully (${synced}/${total}), but PC Inventory refresh failed. Please refresh manually.`,
+            `Devices synchronized successfully (${synced}/${total}), but PC Inventory refresh failed.`,
           )
         }
       }
     } catch (error) {
-      console.error('MeshCentral synchronization error:', error)
+      console.error(
+        'MeshCentral synchronization error:',
+        error,
+      )
 
       showMessage(
         'error',
@@ -482,7 +730,11 @@ function SettingsPage({ onRefresh, authToken }) {
     }
   }
 
-  // Download database backup
+  // ==================================================
+  // DOWNLOAD DATABASE BACKUP
+  // GET /api/settings/backup
+  // ==================================================
+
   const handleBackup = async () => {
     if (backupLoading || restoreLoading) return
 
@@ -498,9 +750,9 @@ function SettingsPage({ onRefresh, authToken }) {
           method: 'GET',
           headers: {
             ...headers,
-            Accept: 'application/sql, text/plain, */*',
+            Accept: 'application/sql, application/octet-stream, */*',
           },
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(120000),
         },
       )
 
@@ -509,7 +761,7 @@ function SettingsPage({ onRefresh, authToken }) {
 
         throw new Error(
           errorData.message ||
-          `Backup failed (HTTP ${response.status}).`,
+            `Backup failed (HTTP ${response.status}).`,
         )
       }
 
@@ -523,10 +775,7 @@ function SettingsPage({ onRefresh, authToken }) {
       const link = document.createElement('a')
 
       link.href = downloadUrl
-
-      link.download = `cpcm-backup-${new Date()
-        .toISOString()
-        .replace(/[:.]/g, '-')}.sql`
+      link.download = getDownloadFilename(response)
 
       document.body.appendChild(link)
       link.click()
@@ -534,23 +783,32 @@ function SettingsPage({ onRefresh, authToken }) {
 
       window.setTimeout(() => {
         URL.revokeObjectURL(downloadUrl)
-      }, 1000)
+      }, 2000)
 
-      showMessage('success', 'Database backup downloaded successfully.')
+      showMessage(
+        'success',
+        `Database backup downloaded successfully. File: ${link.download}`,
+      )
     } catch (error) {
       console.error('Database backup error:', error)
 
       showMessage(
         'error',
-        error.message || 'Unable to create database backup.',
+        error.name === 'TimeoutError'
+          ? 'Database backup timed out. Check the backend terminal.'
+          : error.message || 'Unable to create database backup.',
       )
     } finally {
       setBackupLoading(false)
     }
   }
 
-  // Restore database
-  const handleRestore = async event => {
+  // ==================================================
+  // RESTORE DATABASE
+  // POST /api/settings/restore
+  // ==================================================
+
+  const handleRestore = async (event) => {
     const file = event.target.files?.[0]
 
     event.target.value = ''
@@ -570,8 +828,28 @@ function SettingsPage({ onRefresh, authToken }) {
       return
     }
 
+    if (file.size > MAX_BACKUP_SIZE) {
+      showMessage(
+        'error',
+        'Backup file is too large. Maximum allowed size is 200 MB.',
+      )
+      return
+    }
+
+    if (!authToken) {
+      showMessage(
+        'error',
+        'Authentication token is missing. Please log in again.',
+      )
+      return
+    }
+
     const confirmed = window.confirm(
-      `Restore database from "${file.name}"? Existing data may be overwritten. Make sure you have a current backup.`,
+      `Restore database from "${file.name}"?\n\n` +
+        'Existing database records may be overwritten.\n\n' +
+        'CPCM will create an automatic safety backup before restoration.\n\n' +
+        'Only continue with a trusted SQL backup file.\n\n' +
+        'Do you want to continue?',
     )
 
     if (!confirmed) return
@@ -580,9 +858,8 @@ function SettingsPage({ onRefresh, authToken }) {
     setMessage(null)
 
     try {
-      const headers = getAuthHeaders()
-
       const formData = new FormData()
+
       formData.append('backup', file)
 
       const response = await fetch(
@@ -590,11 +867,11 @@ function SettingsPage({ onRefresh, authToken }) {
         {
           method: 'POST',
           headers: {
-            Authorization: headers.Authorization,
+            Authorization: `Bearer ${authToken}`,
             Accept: 'application/json',
           },
           body: formData,
-          signal: AbortSignal.timeout(60000),
+          signal: AbortSignal.timeout(600000),
         },
       )
 
@@ -603,56 +880,91 @@ function SettingsPage({ onRefresh, authToken }) {
       if (!response.ok || data.success !== true) {
         throw new Error(
           data.message ||
-          `Restore failed (HTTP ${response.status}).`,
+            data.error ||
+            `Restore failed (HTTP ${response.status}).`,
         )
       }
 
       showMessage(
         'success',
-        data.message || 'Database restore completed.',
+        data.safetyBackup
+          ? `${data.message} Safety backup: ${data.safetyBackup}`
+          : data.message ||
+              'Database restore completed successfully.',
       )
 
-      if (typeof onRefresh === 'function') {
-        await onRefresh()
+      if (typeof onRefreshRef.current === 'function') {
+        try {
+          await onRefreshRef.current()
+        } catch (refreshError) {
+          console.error(
+            'PC inventory refresh after restore failed:',
+            refreshError,
+          )
+        }
       }
     } catch (error) {
       console.error('Database restore error:', error)
 
       showMessage(
         'error',
-        error.message || 'Unable to restore database.',
+        error.name === 'TimeoutError'
+          ? 'Database restore timed out. Check the backend terminal and database before retrying.'
+          : error.message || 'Unable to restore database.',
       )
     } finally {
       setRestoreLoading(false)
     }
   }
 
+  // ==================================================
+  // PAGE DISPLAY VALUES
+  // ==================================================
+
+  const intervalLabel =
+    settings.refreshInterval >= 60
+      ? `${settings.refreshInterval / 60} min`
+      : `${settings.refreshInterval} sec`
+
+  const backendValue = {
+    connected: 'Connected',
+    failed: 'Disconnected',
+    checking: 'Checking...',
+    idle: 'Not Checked',
+  }[connectionStatus]
+
+  const meshValue = {
+    connected: 'Connected',
+    failed: 'Disconnected',
+    checking: 'Checking...',
+    idle: 'Not Checked',
+  }[meshStatus]
+
+  // ==================================================
+  // PAGE UI
+  // ==================================================
+
   return (
-    <div className="min-h-full space-y-6 bg-slate-50/50 pb-8">
+    <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
 
-      {/* Page Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
-            <Settings size={25} />
-          </div>
+      {/* PAGE HEADER */}
 
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              System Settings
-            </h1>
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Settings
+          </h1>
 
-            <p className="mt-1 text-sm text-slate-500">
-              Configure and maintain your CPCM management system.
-            </p>
-          </div>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Configure and maintain your CPCM management system.
+          </p>
         </div>
 
         <button
           type="submit"
           form="settings-form"
           disabled={saving}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+          className={`${primaryButtonClass} shrink-0`}
         >
           {saving ? (
             <LoaderCircle size={17} className="animate-spin" />
@@ -662,16 +974,17 @@ function SettingsPage({ onRefresh, authToken }) {
 
           {saving ? 'Saving...' : 'Save Settings'}
         </button>
-      </div>
+      </section>
 
-      {/* Success / Error Message */}
+      {/* SUCCESS / ERROR MESSAGE */}
+
       {message && (
         <div
           role={message.type === 'error' ? 'alert' : 'status'}
-          className={`flex items-start gap-3 rounded-xl border p-4 ${
+          className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
             message.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-700'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
           }`}
         >
           {message.type === 'error' ? (
@@ -680,26 +993,82 @@ function SettingsPage({ onRefresh, authToken }) {
             <CheckCircle2 size={19} className="mt-0.5 shrink-0" />
           )}
 
-          <p className="text-sm font-medium">
+          <p className="flex-1 font-medium">
             {message.text}
           </p>
 
           <button
             type="button"
             onClick={() => setMessage(null)}
-            className="ml-auto opacity-60 hover:opacity-100"
+            className={`rounded p-1 ${
+              message.type === 'error'
+                ? 'hover:bg-rose-100 dark:hover:bg-rose-500/20'
+                : 'hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
+            }`}
             aria-label="Dismiss message"
           >
-            <XCircle size={18} />
+            <XCircle size={17} />
           </button>
         </div>
       )}
 
-      {/* Backend Configuration */}
+      {/* SYSTEM STATUS CARDS */}
+
+      <section
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        aria-label="System status"
+      >
+        <StatusCard
+          title="Backend"
+          value={backendValue}
+          note={settings.apiUrl}
+          icon={Server}
+          color={
+            connectionStatus === 'connected'
+              ? 'green'
+              : connectionStatus === 'failed'
+                ? 'red'
+                : 'blue'
+          }
+        />
+
+        <StatusCard
+          title="MeshCentral"
+          value={meshValue}
+          note="Device group: CPCM-Lab-PCs"
+          icon={Wifi}
+          color={
+            meshStatus === 'connected'
+              ? 'green'
+              : meshStatus === 'failed'
+                ? 'red'
+                : 'violet'
+          }
+        />
+
+        <StatusCard
+          title="Automatic Refresh"
+          value={settings.autoRefresh ? 'On' : 'Off'}
+          note="PC inventory auto refresh"
+          icon={ToggleRight}
+          color={settings.autoRefresh ? 'green' : 'amber'}
+        />
+
+        <StatusCard
+          title="Refresh Interval"
+          value={intervalLabel}
+          note="Saved with Save Settings"
+          icon={Timer}
+          color="amber"
+        />
+      </section>
+
+      {/* BACKEND CONFIGURATION */}
+
       <form
         id="settings-form"
         onSubmit={handleSave}
-        className={cardClass}
+        className={commonCard}
       >
         <SectionHeader
           icon={Globe}
@@ -708,10 +1077,10 @@ function SettingsPage({ onRefresh, authToken }) {
           color="blue"
         />
 
-        <div className="mt-6">
+        <div className="p-5 sm:p-6">
           <label
             htmlFor="apiUrl"
-            className="mb-2 block text-sm font-semibold text-slate-700"
+            className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200"
           >
             Backend API Base URL
           </label>
@@ -720,7 +1089,7 @@ function SettingsPage({ onRefresh, authToken }) {
             id="apiUrl"
             type="url"
             value={settings.apiUrl}
-            onChange={event =>
+            onChange={(event) =>
               updateSetting('apiUrl', event.target.value)
             }
             placeholder="http://localhost:5000"
@@ -728,50 +1097,52 @@ function SettingsPage({ onRefresh, authToken }) {
             className={inputClass}
           />
 
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
             Example: http://localhost:5000. For access from other
             computers, configure the server LAN IP, CORS and firewall.
           </p>
+
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={testConnection}
+              disabled={connectionStatus === 'checking'}
+              className={secondaryButtonClass}
+            >
+              <Activity size={16} />
+              Test Connection
+            </button>
+
+            <StatusBadge status={connectionStatus} />
+          </div>
+
+          {connectionMessage && (
+            <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+              {connectionMessage}
+            </p>
+          )}
         </div>
-
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={testConnection}
-            disabled={connectionStatus === 'checking'}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Activity size={16} />
-            Test Connection
-          </button>
-
-          <StatusBadge status={connectionStatus} />
-        </div>
-
-        {connectionMessage && (
-          <p className="mt-3 text-xs text-slate-500">
-            {connectionMessage}
-          </p>
-        )}
       </form>
 
-      {/* Monitoring Configuration */}
-      <section className={cardClass}>
+      {/* MONITORING CONFIGURATION */}
+
+      <section className={commonCard}>
         <SectionHeader
           icon={Activity}
           title="Monitoring Configuration"
           description="Control how frequently CPCM refreshes PC inventory information."
-          color="indigo"
+          color="violet"
         />
 
-        <div className="mt-6 divide-y divide-slate-100">
-          <div className="flex flex-col justify-between gap-4 py-4 sm:flex-row sm:items-center">
+        <div className="divide-y divide-slate-100 px-5 sm:px-6 dark:divide-slate-700">
+
+          <div className="flex flex-col justify-between gap-4 py-5 sm:flex-row sm:items-center">
             <div>
-              <p className="text-sm font-semibold text-slate-800">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 Automatic PC Refresh
               </p>
 
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Automatically refresh PC inventory while this page is open.
               </p>
             </div>
@@ -784,8 +1155,10 @@ function SettingsPage({ onRefresh, authToken }) {
               onClick={() =>
                 updateSetting('autoRefresh', !settings.autoRefresh)
               }
-              className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                settings.autoRefresh ? 'bg-blue-600' : 'bg-slate-300'
+              className={`relative h-7 w-12 shrink-0 rounded-full transition focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800 ${
+                settings.autoRefresh
+                  ? 'bg-blue-600'
+                  : 'bg-slate-300 dark:bg-slate-600'
               }`}
             >
               <span
@@ -796,26 +1169,27 @@ function SettingsPage({ onRefresh, authToken }) {
             </button>
           </div>
 
-          <div className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-3 py-5 sm:flex-row sm:items-center">
             <div>
-              <p className="text-sm font-semibold text-slate-800">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 Refresh Interval
               </p>
 
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Choose the automatic refresh frequency.
               </p>
             </div>
 
             <select
               value={settings.refreshInterval}
-              onChange={event =>
+              onChange={(event) =>
                 updateSetting(
                   'refreshInterval',
                   Number(event.target.value),
                 )
               }
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-700 outline-none focus:border-blue-500 sm:w-48"
+              aria-label="Refresh interval"
+              className={`${inputClass} sm:w-48`}
             >
               <option value={5}>5 seconds</option>
               <option value={10}>10 seconds</option>
@@ -826,13 +1200,13 @@ function SettingsPage({ onRefresh, authToken }) {
             </select>
           </div>
 
-          <div className="flex flex-col justify-between gap-3 pt-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-3 py-5 sm:flex-row sm:items-center">
             <div>
-              <p className="text-sm font-semibold text-slate-800">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 Manual Inventory Refresh
               </p>
 
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Refresh PC information immediately.
               </p>
             </div>
@@ -840,7 +1214,7 @@ function SettingsPage({ onRefresh, authToken }) {
             <button
               type="button"
               onClick={handleRefresh}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              className={secondaryButtonClass}
             >
               <RefreshCw size={16} />
               Refresh Now
@@ -849,114 +1223,131 @@ function SettingsPage({ onRefresh, authToken }) {
         </div>
       </section>
 
-      {/* System Preferences */}
-      <section className={cardClass}>
+      {/* SYSTEM PREFERENCES */}
+
+      <section className={commonCard}>
         <SectionHeader
           icon={ShieldCheck}
           title="System Preferences"
           description="Configure confirmation preferences for sensitive operations."
-          color="emerald"
+          color="green"
         />
 
-        <label className="mt-6 flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 transition hover:bg-slate-50">
-          <input
-            type="checkbox"
-            checked={settings.confirmActions}
-            onChange={event =>
-              updateSetting('confirmActions', event.target.checked)
-            }
-            className="mt-1 h-4 w-4 accent-blue-600"
-          />
+        <div className="p-5 sm:p-6">
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 transition-colors hover:bg-blue-50/50 dark:border-slate-700 dark:hover:bg-slate-700/40">
+            <input
+              type="checkbox"
+              checked={settings.confirmActions}
+              onChange={(event) =>
+                updateSetting(
+                  'confirmActions',
+                  event.target.checked,
+                )
+              }
+              className="mt-1 h-4 w-4 accent-blue-600"
+            />
 
-          <div>
-            <p className="text-sm font-semibold text-slate-800">
-              Confirm Sensitive Actions
-            </p>
+            <div>
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                Confirm Sensitive Actions
+              </p>
 
-            <p className="mt-1 text-xs leading-5 text-slate-500">
-              Require confirmation before sending shutdown or restart
-              requests to laboratory computers.
-            </p>
-          </div>
-        </label>
+              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                Require confirmation before sending shutdown or restart
+                requests to laboratory computers.
+              </p>
+            </div>
+          </label>
 
-        <p className="mt-3 text-xs text-slate-400">
-          Save your changes using the Save Settings button.
-        </p>
+          <p className="mt-3 text-xs text-slate-400 dark:text-slate-500">
+            Save your changes using the Save Settings button.
+          </p>
+        </div>
       </section>
 
-      {/* MeshCentral Integration */}
-      <section className={cardClass}>
+      {/* MESHCENTRAL INTEGRATION */}
+
+      <section className={commonCard}>
         <SectionHeader
           icon={Monitor}
           title="MeshCentral Integration"
           description="Manage the connection between CPCM and MeshCentral."
-          color="sky"
+          color="blue"
         />
 
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-          <InfoRow
-            icon={Wifi}
-            label="Connection Status"
-            value={<StatusBadge status={meshStatus} />}
-          />
+        <div className="p-5 sm:p-6">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 dark:border-slate-700 dark:bg-slate-900/40">
 
-          <div className="border-t border-slate-200">
             <InfoRow
-              icon={Layers}
-              label="Device Group"
-              value="CPCM-Lab-PCs"
+              icon={Wifi}
+              label="Connection Status"
+              value={<StatusBadge status={meshStatus} />}
             />
+
+            <div className="border-t border-slate-200 dark:border-slate-700">
+              <InfoRow
+                icon={Layers}
+                label="Device Group"
+                value="CPCM-Lab-PCs"
+              />
+            </div>
+
+            {meshMessage && (
+              <p className="border-t border-slate-200 py-3 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                {meshMessage}
+              </p>
+            )}
           </div>
 
-          {meshMessage && (
-            <p className="border-t border-slate-200 pt-3 text-xs text-slate-500">
-              {meshMessage}
+          <div className="mt-5 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={checkMeshCentral}
+              disabled={meshLoading || syncLoading}
+              className={secondaryButtonClass}
+            >
+              {meshLoading ? (
+                <LoaderCircle size={16} className="animate-spin" />
+              ) : (
+                <Wifi size={16} />
+              )}
+
+              Test Connection
+            </button>
+
+            <button
+              type="button"
+              onClick={handleMeshSync}
+              disabled={syncLoading || meshLoading}
+              className={primaryButtonClass}
+            >
+              {syncLoading ? (
+                <LoaderCircle size={16} className="animate-spin" />
+              ) : (
+                <RotateCw size={16} />
+              )}
+
+              {syncLoading ? 'Synchronizing...' : 'Sync Devices'}
+            </button>
+          </div>
+
+          <p className="mt-4 text-xs leading-5 text-slate-500 dark:text-slate-400">
+            MeshCentral URL, username and password must be securely
+            configured in the backend .env file. Do not expose credentials
+            in the frontend.
+          </p>
+
+          {meshMonitoring && (
+            <p className="mt-2 text-xs text-blue-600 dark:text-blue-400">
+              Automatic connection monitoring is active (every 5 seconds).
             </p>
           )}
         </div>
-
-        <div className="mt-5 flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={checkMeshCentral}
-            disabled={meshLoading || syncLoading}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {meshLoading ? (
-              <LoaderCircle size={16} className="animate-spin" />
-            ) : (
-              <Wifi size={16} />
-            )}
-
-            Test Connection
-          </button>
-
-          <button
-            type="button"
-            onClick={handleMeshSync}
-            disabled={syncLoading || meshLoading}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {syncLoading ? (
-              <LoaderCircle size={16} className="animate-spin" />
-            ) : (
-              <RotateCw size={16} />
-            )}
-
-            {syncLoading ? 'Synchronizing...' : 'Sync Devices'}
-          </button>
-        </div>
-
-        <p className="mt-4 text-xs leading-5 text-slate-500">
-          MeshCentral URL, username and password must be securely
-          configured in the backend .env file. Do not expose credentials
-          in the frontend.
-        </p>
       </section>
 
-      {/* Database Backup & Restore */}
-      <section className={cardClass}>
+      {/* DATABASE BACKUP AND RESTORE */}
+
+      <section className={commonCard}>
         <SectionHeader
           icon={Database}
           title="Database Backup & Restore"
@@ -964,93 +1355,123 @@ function SettingsPage({ onRefresh, authToken }) {
           color="amber"
         />
 
-        <div className="mt-6 grid gap-4 md:grid-cols-2">
+        <div className="p-5 sm:p-6">
+          <div className="grid gap-4 md:grid-cols-2">
 
-          {/* Backup */}
-          <div className="rounded-xl border border-slate-200 p-5 transition hover:border-blue-200 hover:shadow-sm">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-              <Download size={22} />
-            </div>
+            {/* BACKUP CARD */}
 
-            <h3 className="mt-4 font-semibold text-slate-800">
-              Create Database Backup
-            </h3>
+            <div className="rounded-xl border border-blue-100 bg-blue-50 p-5 dark:border-blue-500/20 dark:bg-blue-500/10">
+              <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+                <Download size={22} strokeWidth={1.9} />
+              </div>
 
-            <p className="mt-2 text-xs leading-5 text-slate-500">
-              Download a copy of the CPCM database as an SQL backup file.
-            </p>
+              <h3 className="mt-4 font-bold text-slate-900 dark:text-slate-100">
+                Create Database Backup
+              </h3>
 
-            <button
-              type="button"
-              onClick={handleBackup}
-              disabled={backupLoading || restoreLoading}
-              className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
-            >
-              {backupLoading ? (
-                <LoaderCircle size={17} className="animate-spin" />
-              ) : (
-                <Download size={17} />
-              )}
+              <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-400">
+                Download a copy of the CPCM database as an SQL backup file.
+              </p>
 
-              {backupLoading ? 'Creating Backup...' : 'Backup Database'}
-            </button>
-          </div>
-
-          {/* Restore */}
-          <div className="rounded-xl border border-slate-200 p-5 transition hover:border-amber-200 hover:shadow-sm">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
-              <Upload size={22} />
-            </div>
-
-            <h3 className="mt-4 font-semibold text-slate-800">
-              Restore Database
-            </h3>
-
-            <p className="mt-2 text-xs leading-5 text-slate-500">
-              Restore database records using a trusted SQL backup file.
-            </p>
-
-            <label
-              className={`mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700 transition ${
-                backupLoading || restoreLoading
-                  ? 'pointer-events-none opacity-50'
-                  : 'cursor-pointer hover:bg-slate-50'
-              }`}
-            >
-              {restoreLoading ? (
-                <LoaderCircle size={17} className="animate-spin" />
-              ) : (
-                <Upload size={17} />
-              )}
-
-              {restoreLoading ? 'Restoring...' : 'Select Backup File'}
-
-              <input
-                type="file"
-                accept=".sql"
-                onChange={handleRestore}
+              <button
+                type="button"
+                onClick={handleBackup}
                 disabled={backupLoading || restoreLoading}
-                className="hidden"
-              />
-            </label>
+                className={`${primaryButtonClass} mt-5 w-full`}
+              >
+                {backupLoading ? (
+                  <LoaderCircle size={17} className="animate-spin" />
+                ) : (
+                  <Download size={17} />
+                )}
+
+                {backupLoading ? 'Creating Backup...' : 'Backup Database'}
+              </button>
+            </div>
+
+            {/* RESTORE CARD */}
+
+            <div className="rounded-xl border border-amber-100 bg-amber-50 p-5 dark:border-amber-500/20 dark:bg-amber-500/10">
+              <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white text-amber-600 dark:bg-amber-500/20 dark:text-amber-300">
+                <Upload size={22} strokeWidth={1.9} />
+              </div>
+
+              <h3 className="mt-4 font-bold text-slate-900 dark:text-slate-100">
+                Restore Database
+              </h3>
+
+              <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-400">
+                Restore database records using a trusted SQL backup file.
+              </p>
+
+              <label
+                className={`${secondaryButtonClass} mt-5 w-full ${
+                  backupLoading || restoreLoading
+                    ? 'pointer-events-none opacity-50'
+                    : 'cursor-pointer'
+                }`}
+              >
+                {restoreLoading ? (
+                  <LoaderCircle size={17} className="animate-spin" />
+                ) : (
+                  <Upload size={17} />
+                )}
+
+                {restoreLoading ? 'Restoring...' : 'Select Backup File'}
+
+                <input
+                  type="file"
+                  accept=".sql,application/sql"
+                  onChange={handleRestore}
+                  disabled={backupLoading || restoreLoading}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
-        </div>
 
-        <div className="mt-5 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
-          <AlertTriangle size={19} className="mt-0.5 shrink-0" />
+          {/* RESTORE WARNING */}
 
-          <p className="text-xs leading-5">
-            Restoring a backup may overwrite existing database records.
-            Always create a separate backup first. Restore access must
-            be restricted to authorized administrators. Only restore
-            trusted SQL backup files because SQL files can execute
-            database commands.
-          </p>
+          <div className="mt-5 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+            <AlertTriangle size={19} className="mt-0.5 shrink-0" />
+
+            <p className="text-xs leading-5">
+              Restoring a backup may overwrite existing database records.
+              CPCM creates a safety backup before restoration. Only restore
+              trusted SQL backup files because SQL files can execute
+              database commands.
+            </p>
+          </div>
+
+          {/* BACKUP LOCATION */}
+
+          <div className="mt-4 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+            <Database
+              size={18}
+              className="mt-0.5 shrink-0 text-slate-500 dark:text-slate-400"
+            />
+
+            <div>
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Backup Storage Location
+              </p>
+
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                C:\CPCM\Backups
+              </p>
+
+              <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                Backup files are stored on the backend computer. Downloaded
+                files are also saved to your browser's download folder.
+              </p>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* System Information */}
-      <section className={cardClass}>
+      {/* SYSTEM INFORMATION */}
+
+      <section className={commonCard}>
         <SectionHeader
           icon={Info}
           title="System Information"
@@ -1058,103 +1479,110 @@ function SettingsPage({ onRefresh, authToken }) {
           color="slate"
         />
 
-        {/* Application Overview */}
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-white">
-              <Monitor size={24} />
+        <div className="space-y-5 p-5 sm:p-6">
+
+          {/* APPLICATION OVERVIEW */}
+
+          <div className="rounded-xl border border-blue-100 bg-blue-50 p-5 dark:border-blue-500/20 dark:bg-blue-500/10">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+                <Monitor size={24} strokeWidth={1.9} />
+              </div>
+
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  Centralized PC Management System
+                </h3>
+
+                <p className="mt-1 text-xs font-medium text-blue-700 dark:text-blue-300">
+                  CPCM
+                </p>
+              </div>
             </div>
 
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">
-                Centralized PC Management System
-              </h3>
-
-              <p className="mt-1 text-xs font-medium text-slate-500">
-                CPCM
-              </p>
-            </div>
+            <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
+              A centralized web-based platform designed to monitor and
+              manage laboratory computers through a single management
+              dashboard.
+            </p>
           </div>
 
-          <p className="mt-4 text-sm leading-6 text-slate-600">
-            A centralized web-based platform designed to monitor
-            and manage laboratory computers through a single
-            management dashboard.
-          </p>
-        </div>
+          {/* TECHNOLOGY STACK */}
 
-        {/* Technology Cards */}
-        <div className="mt-5">
-          <h3 className="mb-3 text-sm font-semibold text-slate-700">
-            Technology Stack
-          </h3>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <SystemInfoCard
-              icon={Monitor}
-              label="Application"
-              value="CPCM"
-              detail="Centralized PC Management"
-            />
-
-            <SystemInfoCard
-              icon={Server}
-              label="Backend Framework"
-              value="Node.js / Express"
-              detail="Server-side application"
-            />
-
-            <SystemInfoCard
-              icon={Code}
-              label="Frontend Framework"
-              value="React / Vite"
-              detail="User interface"
-            />
-
-            <SystemInfoCard
-              icon={Database}
-              label="Database"
-              value="MySQL"
-              detail="cpcm_db"
-            />
-
-            <SystemInfoCard
-              icon={Table}
-              label="Database Management"
-              value="MySQL Workbench"
-              detail="Database administration tool"
-            />
-
-            <SystemInfoCard
-              icon={Layers}
-              label="Device Management"
-              value="MeshCentral"
-              detail="Remote PC management"
-            />
-          </div>
-        </div>
-
-        {/* Main Purpose */}
-        <div className="mt-5 rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center gap-2">
-            <Info size={17} className="text-slate-500" />
-
-            <h3 className="text-sm font-semibold text-slate-800">
-              System Purpose
+          <div>
+            <h3 className="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+              Technology Stack
             </h3>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <SystemInfoCard
+                icon={Monitor}
+                label="Application"
+                value="CPCM"
+                detail="Centralized PC Management"
+              />
+
+              <SystemInfoCard
+                icon={Server}
+                label="Backend Framework"
+                value="Node.js / Express"
+                detail="Server-side application"
+              />
+
+              <SystemInfoCard
+                icon={Code}
+                label="Frontend Framework"
+                value="React / Vite"
+                detail="User interface"
+              />
+
+              <SystemInfoCard
+                icon={Database}
+                label="Database"
+                value="MySQL"
+                detail="cpcm_db"
+              />
+
+              <SystemInfoCard
+                icon={Table}
+                label="Database Management"
+                value="MySQL Workbench"
+                detail="Database administration tool"
+              />
+
+              <SystemInfoCard
+                icon={Layers}
+                label="Device Management"
+                value="MeshCentral"
+                detail="Remote PC management"
+              />
+            </div>
           </div>
 
-          <p className="mt-2 text-xs leading-6 text-slate-500">
-            CPCM enables administrators to manage laboratory
-            computers from a central location. The system provides
-            PC inventory management, system monitoring, power
-            management, software deployment, file distribution
-            and activity logging.
-          </p>
+          {/* SYSTEM PURPOSE */}
+
+          <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+            <div className="flex items-center gap-2">
+              <Info
+                size={17}
+                className="text-slate-500 dark:text-slate-400"
+              />
+
+              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                System Purpose
+              </h3>
+            </div>
+
+            <p className="mt-2 text-xs leading-6 text-slate-500 dark:text-slate-400">
+              CPCM enables administrators to manage laboratory computers
+              from a central location. The system provides PC inventory
+              management, power management, software deployment, file
+              distribution, table management and activity logging.
+            </p>
+          </div>
         </div>
       </section>
-
-    </div>
+    </main>
   )
 }
 

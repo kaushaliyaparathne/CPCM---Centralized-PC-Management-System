@@ -1,16 +1,20 @@
 
 import { useEffect, useMemo, useState } from 'react'
+
 import {
   Monitor,
   MonitorCheck,
   MonitorX,
   MapPin,
   ArrowRight,
-  CheckCircle2,
   Computer,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
+
+// ==========================================
+// DASHBOARD SLIDES
+// ==========================================
 
 const slides = [
   {
@@ -36,31 +40,59 @@ const slides = [
   },
 ]
 
+// ==========================================
+// COMMON CPCM CARD DESIGN
+// ==========================================
+
+const commonCard =
+  'rounded-xl border border-slate-200 bg-white shadow-sm transition-all duration-200 dark:border-slate-700 dark:bg-slate-800'
+
+// ==========================================
+// STAT CARDS: LIGHT PASTEL COLOURS
+// ==========================================
+
 const statStyles = {
   blue: {
-    icon: 'bg-blue-50 text-blue-600 ring-blue-100',
-    accent: 'bg-blue-500',
-    trend: 'text-blue-700 bg-blue-50',
+    card: 'border-blue-100 bg-blue-50 dark:border-blue-500/20 dark:bg-blue-500/10',
+    icon: 'bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    text: 'text-blue-700 dark:text-blue-300',
+    bar: 'bg-blue-500',
+    track: 'bg-blue-100 dark:bg-blue-500/20',
   },
   green: {
-    icon: 'bg-emerald-50 text-emerald-600 ring-emerald-100',
-    accent: 'bg-emerald-500',
-    trend: 'text-emerald-700 bg-emerald-50',
+    card: 'border-emerald-100 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10',
+    icon: 'bg-white text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    text: 'text-emerald-700 dark:text-emerald-300',
+    bar: 'bg-emerald-500',
+    track: 'bg-emerald-100 dark:bg-emerald-500/20',
   },
   red: {
-    icon: 'bg-rose-50 text-rose-600 ring-rose-100',
-    accent: 'bg-rose-500',
-    trend: 'text-rose-700 bg-rose-50',
+    card: 'border-rose-100 bg-rose-50 dark:border-rose-500/20 dark:bg-rose-500/10',
+    icon: 'bg-white text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    text: 'text-rose-700 dark:text-rose-300',
+    bar: 'bg-rose-500',
+    track: 'bg-rose-100 dark:bg-rose-500/20',
   },
   purple: {
-    icon: 'bg-violet-50 text-violet-600 ring-violet-100',
-    accent: 'bg-violet-500',
-    trend: 'text-violet-700 bg-violet-50',
+    card: 'border-violet-100 bg-violet-50 dark:border-violet-500/20 dark:bg-violet-500/10',
+    icon: 'bg-white text-violet-600 dark:bg-violet-500/20 dark:text-violet-300',
+    text: 'text-violet-700 dark:text-violet-300',
+    bar: 'bg-violet-500',
+    track: 'bg-violet-100 dark:bg-violet-500/20',
   },
 }
 
+// Safe default outside the component
+const EMPTY_LIST = []
+
+const normalize = (value) => String(value ?? '').trim().toLowerCase()
+
+// ==========================================
+// DASHBOARD COMPONENT
+// ==========================================
+
 function Dashboard({
-  pcs = [],
+  pcs = EMPTY_LIST,
   onlineCount,
   offlineCount,
   locationCount,
@@ -68,30 +100,32 @@ function Dashboard({
 }) {
   const [slideIndex, setSlideIndex] = useState(0)
 
-  const safePCs = Array.isArray(pcs) ? pcs : []
+  const safePCs = Array.isArray(pcs) ? pcs : EMPTY_LIST
 
-  // Welcome slideshow: change slides every 5 seconds.
+  // Auto slideshow
   useEffect(() => {
     const timer = window.setInterval(() => {
       setSlideIndex((current) => (current + 1) % slides.length)
     }, 5000)
 
     return () => window.clearInterval(timer)
-  }, [])
+  }, [slideIndex])
+
+  // ========================================
+  // CALCULATE PC STATISTICS
+  // ========================================
 
   const calculatedStats = useMemo(() => {
     const online = safePCs.filter(
-      (pc) => String(pc.status ?? '').trim().toLowerCase() === 'online',
+      (pc) => normalize(pc.status) === 'online',
     ).length
 
     const offline = safePCs.filter(
-      (pc) => String(pc.status ?? '').trim().toLowerCase() === 'offline',
+      (pc) => normalize(pc.status) === 'offline',
     ).length
 
     const locations = new Set(
-      safePCs
-        .map((pc) => String(pc.location ?? '').trim().toLowerCase())
-        .filter(Boolean),
+      safePCs.map((pc) => normalize(pc.location)).filter(Boolean),
     ).size
 
     return {
@@ -117,68 +151,94 @@ function Dashboard({
       ? locationCount
       : calculatedStats.locations
 
+  // ========================================
+  // RECENTLY ONLINE COMPUTERS
+  // ========================================
+
   const onlinePCs = useMemo(
     () =>
       safePCs
-        .filter(
-          (pc) =>
-            String(pc.status ?? '').trim().toLowerCase() === 'online',
-        )
+        .filter((pc) => normalize(pc.status) === 'online')
         .slice(-5)
         .reverse(),
     [safePCs],
   )
 
+  // ========================================
+  // STATISTICS CARD DATA
+  // ========================================
+
+  const total = calculatedStats.total
+
+  const percent = (value) =>
+    total > 0 ? Math.round((value / total) * 100) : 0
+
   const statCards = [
     {
       title: 'Total PCs',
-      value: calculatedStats.total,
-      description: 'Registered computers',
+      value: total,
+      note: 'Registered computers',
       icon: Monitor,
       color: 'blue',
+      share: total > 0 ? 100 : 0,
     },
     {
       title: 'Online PCs',
       value: totalOnline,
-      description: 'Reported as online',
+      note: `${percent(totalOnline)}% of all PCs`,
       icon: MonitorCheck,
       color: 'green',
+      share: percent(totalOnline),
     },
     {
       title: 'Offline PCs',
       value: totalOffline,
-      description: 'Reported as offline',
+      note: `${percent(totalOffline)}% of all PCs`,
       icon: MonitorX,
       color: 'red',
+      share: percent(totalOffline),
     },
     {
       title: 'Locations',
       value: totalLocations,
-      description: 'Registered lab locations',
+      note: 'Registered lab locations',
       icon: MapPin,
       color: 'purple',
+      share: totalLocations > 0 ? 100 : 0,
     },
   ]
+
+  // ========================================
+  // SLIDESHOW NAVIGATION
+  // ========================================
 
   const showSlide = (index) => {
     setSlideIndex((index + slides.length) % slides.length)
   }
 
+  // ========================================
+  // RENDER
+  // ========================================
+
   return (
-    <main className="min-w-0 space-y-6 bg-slate-50 p-4 sm:p-6 lg:p-7">
+    <main className="min-w-0 space-y-6 bg-slate-50 p-4 sm:p-6 lg:p-7 dark:bg-slate-900">
+
+      {/* PAGE HEADER */}
+
       <section>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
           System Dashboard
         </h1>
 
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           Overview of laboratory computers and system activities.
         </p>
       </section>
 
-      {/* Welcome Slideshow */}
+      {/* WELCOME SLIDESHOW */}
+
       <section
-        className="relative flex min-h-[280px] items-center overflow-hidden rounded-2xl bg-gradient-to-r from-slate-950 via-blue-950 to-indigo-950 bg-cover bg-center p-6 text-white shadow-lg shadow-blue-950/20 sm:min-h-[310px] sm:p-10"
+        className="relative flex min-h-[280px] items-center overflow-hidden rounded-xl bg-cover bg-center p-6 text-white shadow-sm sm:min-h-[310px] sm:p-10"
         style={{
           backgroundImage: `linear-gradient(90deg, rgba(2,6,23,0.97) 0%, rgba(23,37,84,0.88) 52%, rgba(30,64,175,0.48) 100%), url("${slides[slideIndex].image}")`,
         }}
@@ -196,7 +256,7 @@ function Dashboard({
         />
 
         <div className="relative z-10 max-w-2xl">
-          <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-cyan-300/30 bg-blue-900/50 px-3 py-1.5 text-xs font-semibold tracking-wide text-cyan-100 shadow-sm shadow-cyan-950/20 backdrop-blur-sm">
+          <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-cyan-300/30 bg-blue-900/50 px-3 py-1.5 text-xs font-semibold tracking-wide text-cyan-100 backdrop-blur-sm">
             <Monitor size={15} className="text-cyan-300" />
             CENTRALIZED PC MANAGEMENT SYSTEM
           </div>
@@ -210,23 +270,29 @@ function Dashboard({
           </p>
         </div>
 
+        {/* PREVIOUS SLIDE */}
+
         <button
           type="button"
           onClick={() => showSlide(slideIndex - 1)}
           aria-label="Previous slide"
-          className="absolute right-16 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-cyan-200/30 bg-slate-950/40 text-cyan-50 shadow-sm backdrop-blur-sm transition hover:border-cyan-200/60 hover:bg-cyan-400/20 focus:outline-none focus:ring-2 focus:ring-cyan-300"
+          className="absolute right-16 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-lg border border-white/20 bg-slate-950/40 text-white backdrop-blur-sm transition hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-cyan-300"
         >
           <ChevronLeft size={19} />
         </button>
+
+        {/* NEXT SLIDE */}
 
         <button
           type="button"
           onClick={() => showSlide(slideIndex + 1)}
           aria-label="Next slide"
-          className="absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-cyan-200/30 bg-slate-950/40 text-cyan-50 shadow-sm backdrop-blur-sm transition hover:border-cyan-200/60 hover:bg-cyan-400/20 focus:outline-none focus:ring-2 focus:ring-cyan-300"
+          className="absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-lg border border-white/20 bg-slate-950/40 text-white backdrop-blur-sm transition hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-cyan-300"
         >
           <ChevronRight size={19} />
         </button>
+
+        {/* SLIDE INDICATORS */}
 
         <div className="absolute bottom-5 right-5 z-10 flex items-center gap-2 sm:right-8">
           {slides.map((slide, index) => (
@@ -238,7 +304,7 @@ function Dashboard({
               aria-pressed={slideIndex === index}
               className={`h-2.5 rounded-full transition-all duration-300 ${
                 slideIndex === index
-                  ? 'w-7 bg-cyan-300 shadow-sm shadow-cyan-300/50'
+                  ? 'w-7 bg-cyan-300'
                   : 'w-2.5 bg-white/50 hover:bg-cyan-100/80'
               }`}
             />
@@ -246,7 +312,8 @@ function Dashboard({
         </div>
       </section>
 
-      {/* Statistics Cards */}
+      {/* STATISTICS CARDS */}
+
       <section
         className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
         aria-label="PC statistics"
@@ -258,37 +325,47 @@ function Dashboard({
           return (
             <article
               key={stat.title}
-              className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm transition duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-slate-200/60"
+              className={`rounded-xl border p-5 ${styles.card}`}
             >
-              <div className={`absolute inset-x-0 top-0 h-1 ${styles.accent}`} />
+              {/* TITLE + ICON */}
 
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-500">
+                <div className="min-w-0">
+                  <p className={`text-sm font-medium ${styles.text}`}>
                     {stat.title}
                   </p>
 
-                  <h2 className="mt-3 text-3xl font-bold tracking-tight text-slate-900">
+                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
                     {stat.value}
-                  </h2>
+                  </p>
                 </div>
 
-                <div
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ring-1 transition duration-300 group-hover:scale-105 ${styles.icon}`}
+                <span
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${styles.icon}`}
                 >
-                  <Icon size={23} strokeWidth={1.9} />
-                </div>
+                  <Icon size={22} strokeWidth={1.9} />
+                </span>
               </div>
 
-              <div className="mt-5 flex items-center gap-2 border-t border-slate-100 pt-4">
-                <span
-                  className={`flex h-6 w-6 items-center justify-center rounded-full ${styles.trend}`}
-                >
-                  <CheckCircle2 size={14} />
-                </span>
+              {/* PROGRESS BAR + NOTE */}
 
-                <p className="text-xs font-medium text-slate-500">
-                  {stat.description}
+              <div className="mt-4">
+                <div
+                  className={`h-1.5 w-full overflow-hidden rounded-full ${styles.track}`}
+                  role="progressbar"
+                  aria-valuenow={stat.share}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={`${stat.title} share`}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${styles.bar}`}
+                    style={{ width: `${stat.share}%` }}
+                  />
+                </div>
+
+                <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                  {stat.note}
                 </p>
               </div>
             </article>
@@ -296,97 +373,119 @@ function Dashboard({
         })}
       </section>
 
-      {/* Recently Online PCs */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      {/* RECENTLY ONLINE PCs */}
+
+      <section className={`overflow-hidden ${commonCard}`}>
+
+        {/* SECTION HEADER */}
+
+        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 ring-1 ring-blue-100">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
               <Computer size={22} strokeWidth={1.9} />
             </div>
 
             <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-900">
+              <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 Recently Online PCs
               </h2>
 
-              <p className="mt-1 text-sm text-slate-500">
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                 Computers currently reported as online.
               </p>
             </div>
           </div>
 
+          {/* VIEW ALL */}
+
           <button
             type="button"
             onClick={onViewPCs}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-slate-800"
           >
             View All PCs
             <ArrowRight size={16} />
           </button>
         </div>
 
+        {/* EMPTY STATE */}
+
         {onlinePCs.length === 0 ? (
           <div className="px-5 py-12 text-center">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 ring-1 ring-blue-100">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
               <Monitor size={27} strokeWidth={1.8} />
             </div>
 
-            <p className="font-semibold text-slate-800">
+            <p className="font-semibold text-slate-800 dark:text-slate-200">
               No online PCs available
             </p>
 
-            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">
+            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500 dark:text-slate-400">
               PCs will appear here when their status is reported as online.
             </p>
           </div>
         ) : (
+          /* PC TABLE */
+
           <div className="w-full overflow-x-auto">
             <table className="w-full min-w-[600px] border-collapse text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
                 <tr>
                   <th scope="col" className="px-5 py-4 font-semibold">
                     PC Name
                   </th>
+
                   <th scope="col" className="px-5 py-4 font-semibold">
                     IP Address
                   </th>
+
                   <th scope="col" className="px-5 py-4 font-semibold">
                     Location
                   </th>
+
                   <th scope="col" className="px-5 py-4 font-semibold">
                     Status
                   </th>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                 {onlinePCs.map((pc, index) => (
                   <tr
                     key={pc.id ?? pc.pc_name ?? index}
-                    className="transition-colors hover:bg-blue-50/50"
+                    className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
                   >
-                    <td className="px-5 py-4 font-semibold text-slate-800">
+                    {/* PC NAME */}
+
+                    <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
                       <div className="flex items-center gap-3">
-                        <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
                           <Monitor size={18} strokeWidth={1.8} />
                         </span>
+
                         {pc.pc_name || 'Unnamed PC'}
                       </div>
                     </td>
 
-                    <td className="px-5 py-4 text-slate-500">
+                    {/* IP ADDRESS */}
+
+                    <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
                       {pc.ip_address || '—'}
                     </td>
 
-                    <td className="px-5 py-4 text-slate-500">
+                    {/* LOCATION */}
+
+                    <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
                       <span className="inline-flex items-center gap-2">
                         <MapPin size={15} className="text-violet-500" />
                         {pc.location || '—'}
                       </span>
                     </td>
 
+                    {/* STATUS */}
+
                     <td className="px-5 py-4">
-                      <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                      <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400">
                         <span className="h-2 w-2 rounded-full bg-emerald-500" />
                         Online
                       </span>

@@ -1,6 +1,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 
+import { AlertProvider } from './context/AlertContext'
+
 import Topbar from './components/Topbar'
 import Footer from './components/Footer'
 import Sidebar from './components/Sidebar'
@@ -15,76 +17,120 @@ import LocationManagement from './pages/LocationManagement'
 import ActivityLogs from './pages/ActivityLogs'
 import SettingsPage from './pages/SettingsPage'
 
-// Backend API configuration
+// ==================================================
+// BACKEND API CONFIGURATION
+// ==================================================
+
 const API_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:5000'
 ).replace(/\/+$/, '')
 
 const PC_API_URL = `${API_URL}/api/pcs`
 
-// Page titles
+// ==================================================
+// PAGE TITLES
+// ==================================================
+
 const pageTitles = {
   dashboard: 'Dashboard',
   management: 'PC Management',
   shutdown: 'Power Management',
   software: 'Software Deployment',
   files: 'File Distribution',
-  locations: 'Location Management',
+  locations: 'Table Management',
   logs: 'Activity Logs',
   settings: 'Settings',
 }
 
-// Mobile navigation
+// ==================================================
+// MOBILE NAVIGATION
+// ==================================================
+
 const mobileMenuItems = [
   { id: 'dashboard', icon: '▦', label: 'Dashboard' },
   { id: 'management', icon: '▣', label: 'PC Management' },
   { id: 'shutdown', icon: '⏻', label: 'Power' },
   { id: 'software', icon: '⇩', label: 'Software' },
   { id: 'files', icon: '▤', label: 'Files' },
-  { id: 'locations', icon: '⌖', label: 'Locations' },
+  { id: 'locations', icon: '⌖', label: 'Tables' },
   { id: 'logs', icon: '☷', label: 'Activity Logs' },
   { id: 'settings', icon: '⚙', label: 'Settings' },
 ]
 
-// Handle different backend response formats
+// ==================================================
+// HANDLE DIFFERENT BACKEND RESPONSE FORMATS
+// ==================================================
+
 function getPCArray(data) {
   if (Array.isArray(data)) return data
-  if (Array.isArray(data?.pcs)) return data.pcs
-  if (Array.isArray(data?.data)) return data.data
 
-  throw new Error('The backend returned an unexpected PC list.')
+  if (Array.isArray(data?.data)) {
+    return data.data
+  }
+
+  if (Array.isArray(data?.pcs)) {
+    return data.pcs
+  }
+
+  throw new Error(
+    data?.message || 'The backend returned an unexpected PC list.'
+  )
 }
 
-function App() {
-  // Authentication
+// ==================================================
+// MAIN APP CONTENT
+// ==================================================
+
+function AppContent() {
+  // ==================================================
+  // AUTHENTICATION
+  // ==================================================
+
   const [isAuthenticated, setIsAuthenticated] = useState(false)
   const [authToken, setAuthToken] = useState('')
 
-  // PC data
+  // ==================================================
+  // PC DATA
+  // ==================================================
+
   const [pcs, setPcs] = useState([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
 
-  // Navigation
+  // ==================================================
+  // NAVIGATION
+  // ==================================================
+
   const [activePage, setActivePage] = useState('dashboard')
 
-  // Login
+  // ==================================================
+  // LOGIN
+  // ==================================================
+
   const handleLogin = useCallback((user) => {
-    if (!user?.token) {
-      console.error('Login failed: authentication token is missing.')
+    const token = String(user?.token || '').trim()
+
+    if (!token) {
+      console.error(
+        'Login failed: authentication token is missing.'
+      )
       return
     }
 
-    setAuthToken(user.token)
+    setAuthToken(token)
     setPcs([])
     setRefreshError('')
     setLoading(true)
+    setRefreshing(false)
     setIsAuthenticated(true)
     setActivePage('dashboard')
   }, [])
 
-  // Logout
+  // ==================================================
+  // LOGOUT
+  // ==================================================
+
   const handleLogout = useCallback(() => {
     setIsAuthenticated(false)
     setAuthToken('')
@@ -95,7 +141,10 @@ function App() {
     setRefreshing(false)
   }, [])
 
-  // Load PCs from the backend
+  // ==================================================
+  // LOAD PCs FROM BACKEND
+  // ==================================================
+
   const loadPCs = useCallback(async () => {
     if (!authToken || !isAuthenticated) {
       return false
@@ -114,12 +163,22 @@ function App() {
         cache: 'no-store',
       })
 
-      // Keep the current page open if authorization fails.
-      if (response.status === 401 || response.status === 403) {
+      // JWT EXPIRED OR INVALID
+
+      if (response.status === 401) {
+        handleLogout()
+        return false
+      }
+
+      // ADMIN PERMISSION REQUIRED
+
+      if (response.status === 403) {
         throw new Error(
-          'Session authorization failed. Please check your login token.'
+          'Access denied. Admin permission is required.'
         )
       }
+
+      // OTHER HTTP ERRORS
 
       if (!response.ok) {
         throw new Error(
@@ -127,30 +186,50 @@ function App() {
         )
       }
 
+      // READ BACKEND RESPONSE
+
       const data = await response.json()
+
+      if (data?.success === false) {
+        throw new Error(
+          data.message || 'Failed to load PC details.'
+        )
+      }
+
       const pcList = getPCArray(data)
 
       setPcs(pcList)
       setRefreshError('')
+
       return true
     } catch (error) {
       console.error('CPCM PC API request failed:', error)
-      setRefreshError(error.message || 'Could not refresh PC data.')
+
+      setRefreshError(
+        error.message || 'Could not refresh PC data.'
+      )
+
       return false
     } finally {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [authToken, isAuthenticated])
+  }, [authToken, isAuthenticated, handleLogout])
 
-  // Load PC data after successful login
+  // ==================================================
+  // LOAD PC DATA AFTER LOGIN
+  // ==================================================
+
   useEffect(() => {
     if (isAuthenticated && authToken) {
       loadPCs()
     }
   }, [isAuthenticated, authToken, loadPCs])
 
-  // Dashboard statistics
+  // ==================================================
+  // DASHBOARD STATISTICS
+  // ==================================================
+
   const onlineCount = pcs.filter(
     (pc) => String(pc.status || '').toLowerCase() === 'online'
   ).length
@@ -165,11 +244,18 @@ function App() {
       .filter(Boolean)
   ).size
 
-  // Navigation
+  // ==================================================
+  // NAVIGATION
+  // ==================================================
+
   const handleNavigate = useCallback((page) => {
     if (Object.prototype.hasOwnProperty.call(pageTitles, page)) {
       setActivePage(page)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+
+      window.scrollTo({
+        top: 0,
+        behavior: 'smooth',
+      })
     }
   }, [])
 
@@ -177,7 +263,10 @@ function App() {
     handleNavigate('management')
   }, [handleNavigate])
 
-  // Render selected page
+  // ==================================================
+  // RENDER SELECTED PAGE
+  // ==================================================
+
   const renderPage = () => {
     switch (activePage) {
       case 'management':
@@ -187,6 +276,8 @@ function App() {
             loading={loading}
             refreshing={refreshing}
             onRefresh={loadPCs}
+            authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -195,6 +286,7 @@ function App() {
           <PowerManagement
             pcs={pcs}
             authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -205,6 +297,7 @@ function App() {
             loading={loading}
             onRefresh={loadPCs}
             authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -213,6 +306,7 @@ function App() {
           <FileDistribution
             pcs={pcs}
             authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -222,6 +316,8 @@ function App() {
             pcs={pcs}
             loading={loading}
             onRefresh={loadPCs}
+            authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -231,6 +327,8 @@ function App() {
             pcs={pcs}
             loading={loading}
             onRefresh={loadPCs}
+            authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -239,6 +337,7 @@ function App() {
           <SettingsPage
             onRefresh={loadPCs}
             authToken={authToken}
+            onLogout={handleLogout}
           />
         )
 
@@ -256,15 +355,23 @@ function App() {
     }
   }
 
-  // Display login before authentication
+  // ==================================================
+  // LOGIN SCREEN
+  // ==================================================
+
   if (!isAuthenticated || !authToken) {
     return <Login onLogin={handleLogin} />
   }
 
+  // ==================================================
+  // MAIN APPLICATION UI
+  // ==================================================
+
   return (
     <div className="min-h-screen bg-cpcm-background text-slate-800">
 
-      {/* Desktop Sidebar */}
+      {/* DESKTOP SIDEBAR */}
+
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 lg:block">
         <Sidebar
           activePage={activePage}
@@ -272,18 +379,23 @@ function App() {
         />
       </aside>
 
-      {/* Main Content */}
+      {/* MAIN CONTENT */}
+
       <main className="flex min-h-screen min-w-0 flex-col pb-20 lg:ml-64 lg:pb-0">
 
-        {/* Topbar */}
+        {/* TOPBAR */}
+
         <Topbar
           title={pageTitles[activePage] || 'Dashboard'}
           onLogout={handleLogout}
           onRefresh={loadPCs}
         />
 
-        {/* Page Content */}
+        {/* PAGE CONTENT */}
+
         <div className="w-full flex-1 p-4 sm:p-6 lg:p-8">
+
+          {/* LOADING INDICATOR */}
 
           {loading && (
             <div
@@ -291,9 +403,12 @@ function App() {
               role="status"
             >
               <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+
               Loading PC details...
             </div>
           )}
+
+          {/* BACKEND ERROR */}
 
           {refreshError && (
             <div
@@ -304,14 +419,18 @@ function App() {
             </div>
           )}
 
+          {/* SELECTED PAGE */}
+
           {renderPage()}
         </div>
 
-        {/* Footer */}
+        {/* FOOTER */}
+
         <Footer />
       </main>
 
-      {/* Mobile Bottom Navigation */}
+      {/* MOBILE BOTTOM NAVIGATION */}
+
       <nav
         className="fixed inset-x-0 bottom-0 z-50 flex gap-1 overflow-x-auto border-t border-white/10 bg-[#0B1220] p-2 lg:hidden"
         aria-label="Mobile navigation"
@@ -343,6 +462,18 @@ function App() {
         })}
       </nav>
     </div>
+  )
+}
+
+// ==================================================
+// GLOBAL ALERT PROVIDER
+// ==================================================
+
+function App() {
+  return (
+    <AlertProvider>
+      <AppContent />
+    </AlertProvider>
   )
 }
 

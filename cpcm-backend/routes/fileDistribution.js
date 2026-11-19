@@ -15,16 +15,12 @@ const router = express.Router();
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
-// Shared Files destination on Sub PCs
 const TARGET_FOLDER = 'C:\\CPCM\\CPCM-Shared';
-
-// Folder to browse on Sub PCs
 const REMOTE_RECEIVED_FOLDER = 'C:\\CPCM\\CPCM-Received';
-
-// Folder to save received files on Main PC
 const MAIN_RECEIVED_FOLDER = 'C:\\CPCM\\CPCM-Received';
 
-// Temporary upload folder on Main PC
+const MAX_FILTER_PCS = 200;
+
 const uploadDirectory = path.join(
     __dirname,
     '..',
@@ -40,32 +36,15 @@ fs.mkdirSync(MAIN_RECEIVED_FOLDER, { recursive: true });
 // ==================================================
 
 function getErrorMessage(error) {
-    if (!error) {
-        return 'Unknown error occurred.';
-    }
-
-    if (typeof error === 'string') {
-        return error;
-    }
-
-    if (error.message) {
-        return String(error.message);
-    }
-
-    if (error.error) {
-        return getErrorMessage(error.error);
-    }
-
-    if (error.reason) {
-        return getErrorMessage(error.reason);
-    }
+    if (!error) return 'Unknown error occurred.';
+    if (typeof error === 'string') return error;
+    if (error.message) return String(error.message);
+    if (error.error) return getErrorMessage(error.error);
+    if (error.reason) return getErrorMessage(error.reason);
 
     try {
         const serialized = JSON.stringify(error);
-
-        if (serialized && serialized !== '{}') {
-            return serialized;
-        }
+        if (serialized && serialized !== '{}') return serialized;
     } catch {
         // Ignore JSON conversion errors.
     }
@@ -152,7 +131,6 @@ const storage = multer.diskStorage({
 
 const upload = multer({
     storage,
-
     limits: {
         fileSize: MAX_FILE_SIZE,
         files: 1
@@ -195,6 +173,7 @@ function getSafeFilename(filename) {
     const safeName = path
         .basename(filename)
         .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+        .replace(/[. ]+$/g, '')
         .trim();
 
     if (
@@ -206,6 +185,69 @@ function getSafeFilename(filename) {
     }
 
     return safeName;
+}
+
+// --------------------------------------------------
+// SAFE PC FOLDER NAME
+// Creates a safe folder name using the PC name.
+// Example: DESKTOP-VK35HOP
+// --------------------------------------------------
+
+function getSafeFolderName(name) {
+    let safeName = String(name || 'Unknown-PC')
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+        .replace(/[. ]+$/g, '')
+        .trim();
+
+    if (
+        !safeName ||
+        safeName === '.' ||
+        safeName === '..'
+    ) {
+        safeName = 'Unknown-PC';
+    }
+
+    // Avoid Windows reserved folder/file names.
+    const reservedNames = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+    if (reservedNames.test(safeName)) {
+        safeName = `PC-${safeName}`;
+    }
+
+    return safeName.slice(0, 100);
+}
+
+function isInstallerFile(filename) {
+    const extension = path.extname(filename).toLowerCase();
+
+    const blockedExtensions = [
+        '.exe',
+        '.msi',
+        '.msix',
+        '.msixbundle',
+        '.appx',
+        '.appxbundle',
+        '.msp',
+        '.mst',
+        '.bat',
+        '.cmd',
+        '.ps1',
+        '.psm1',
+        '.com',
+        '.scr',
+        '.dll',
+        '.sys',
+        '.vbs',
+        '.vbe',
+        '.js',
+        '.jse',
+        '.jar',
+        '.sh',
+        '.hta',
+        '.reg'
+    ];
+
+    return blockedExtensions.includes(extension);
 }
 
 async function updateTransfer(
@@ -229,6 +271,68 @@ async function updateTransfer(
 }
 
 // ==================================================
+// PC FILTER PARSER
+// ==================================================
+
+function parsePcIdFilter(query = {}) {
+    const raw =
+        query.pcIds !== undefined
+            ? query.pcIds
+            : query.pcId;
+
+    if (
+        raw === undefined ||
+        raw === null ||
+        raw === '' ||
+        raw === 'all'
+    ) {
+        return {
+            valid: true,
+            values: []
+        };
+    }
+
+    const parts = (Array.isArray(raw) ? raw : [raw])
+        .flatMap(item => String(item).split(','))
+        .map(item => item.trim())
+        .filter(Boolean);
+
+    if (parts.length === 0) {
+        return {
+            valid: true,
+            values: []
+        };
+    }
+
+    const ids = parts.map(Number);
+
+    if (
+        ids.some(
+            id => !Number.isSafeInteger(id) || id <= 0
+        )
+    ) {
+        return {
+            valid: false,
+            values: []
+        };
+    }
+
+    const unique = [...new Set(ids)];
+
+    if (unique.length > MAX_FILTER_PCS) {
+        return {
+            valid: false,
+            values: []
+        };
+    }
+
+    return {
+        valid: true,
+        values: unique
+    };
+}
+
+// ==================================================
 // DOWNLOAD STREAM HELPER
 // ==================================================
 
@@ -241,12 +345,10 @@ async function downloadRemoteFile(
     let downloadStream = null;
 
     try {
-        console.log('----------------------------------------');
         console.log('Starting remote file download');
         console.log('Remote path:', remotePath);
         console.log('Local path:', localPath);
 
-        // LibMeshCtrl returns a writable download stream.
         downloadStream = await session.download_file(
             nodeId,
             remotePath,
@@ -260,7 +362,6 @@ async function downloadRemoteFile(
             );
         }
 
-        // Wait until the stream finishes or reports an error.
         await finished(downloadStream);
 
         console.log('Download stream completed successfully.');
@@ -269,10 +370,7 @@ async function downloadRemoteFile(
     } catch (error) {
         const message = getErrorMessage(error);
 
-        console.error(
-            'Remote download stream error:',
-            message
-        );
+        console.error('Remote download stream error:', message);
 
         throw new Error(message);
     }
@@ -431,6 +529,74 @@ async function openRemoteExplorer(session, nodeId) {
     }
 }
 
+// ==================================================
+// REMOTE CPCM FOLDER CREATION
+// ==================================================
+
+async function ensureRemoteDirectory(explorer, directory) {
+    try {
+        await explorer.mkdir(directory);
+    } catch (mkdirError) {
+        try {
+            const entries = await explorer.ls(directory);
+
+            if (Array.isArray(entries)) {
+                return true;
+            }
+        } catch {
+            // Preserve original mkdir error.
+        }
+
+        throw new Error(
+            `Could not create/access folder "${directory}": ${getErrorMessage(mkdirError)}`
+        );
+    }
+
+    const entries = await explorer.ls(directory);
+
+    if (!Array.isArray(entries)) {
+        throw new Error(
+            `Folder creation could not be verified: ${directory}`
+        );
+    }
+
+    return true;
+}
+
+async function ensureCpcmFolders(explorer, subFolder) {
+    const allowedFolders = new Set([
+        'CPCM-Shared',
+        'CPCM-Received'
+    ]);
+
+    if (!allowedFolders.has(subFolder)) {
+        throw new Error('Invalid CPCM folder name.');
+    }
+
+    const baseFolder = 'C:\\CPCM';
+
+    const targetFolder = path.win32.join(
+        baseFolder,
+        subFolder
+    );
+
+    await ensureRemoteDirectory(
+        explorer,
+        baseFolder
+    );
+
+    await ensureRemoteDirectory(
+        explorer,
+        targetFolder
+    );
+
+    console.log(
+        `[File Distribution] Remote folder ready: ${targetFolder}`
+    );
+
+    return targetFolder;
+}
+
 async function closeRemoteExplorer(explorer) {
     if (
         explorer &&
@@ -467,6 +633,16 @@ async function sendFileToDevice(
             nodeId
         );
 
+        await ensureCpcmFolders(
+            explorer,
+            'CPCM-Shared'
+        );
+
+        console.log(
+            '[File Distribution] Uploading file:',
+            destination
+        );
+
         const result = await explorer.upload(
             fs.createReadStream(localFilePath),
             destination
@@ -492,12 +668,20 @@ async function sendFileToDevice(
 
 // ==================================================
 // GET TRANSFER HISTORY
-// GET /api/file-distribution/history
 // ==================================================
 
 router.get('/history', async (req, res) => {
     try {
-        const [rows] = await db.query(`
+        const parsed = parsePcIdFilter(req.query);
+
+        if (!parsed.valid) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid PC ID.'
+            });
+        }
+
+        let query = `
             SELECT
                 ft.id,
                 ft.pc_id,
@@ -513,14 +697,33 @@ router.get('/history', async (req, res) => {
                 ft.completed_at
             FROM file_transfers ft
             LEFT JOIN pcs p ON p.id = ft.pc_id
+        `;
+
+        const params = [];
+
+        if (parsed.values.length > 0) {
+            const placeholders = parsed.values
+                .map(() => '?')
+                .join(',');
+
+            query += ` WHERE ft.pc_id IN (${placeholders})`;
+            params.push(...parsed.values);
+        }
+
+        query += `
             ORDER BY ft.created_at DESC, ft.id DESC
             LIMIT 200
-        `);
+        `;
+
+        const [rows] = await db.query(query, params);
 
         return res.json({
             success: true,
+            total: rows.length,
+            selectedPcIds: parsed.values,
             transfers: rows
         });
+
     } catch (error) {
         const message = getErrorMessage(error);
 
@@ -536,24 +739,47 @@ router.get('/history', async (req, res) => {
 
 // ==================================================
 // GET TRANSFER STATISTICS
-// GET /api/file-distribution/stats
 // ==================================================
 
 router.get('/stats', async (req, res) => {
     try {
-        const [rows] = await db.query(`
+        const parsed = parsePcIdFilter(req.query);
+
+        if (!parsed.valid) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid PC ID.'
+            });
+        }
+
+        let query = `
             SELECT
                 COUNT(*) AS total_transfers,
                 COALESCE(SUM(status = 'completed'), 0) AS completed,
                 COALESCE(SUM(status = 'pending'), 0) AS pending,
                 COALESCE(SUM(status = 'failed'), 0) AS failed
             FROM file_transfers
-        `);
+        `;
+
+        const params = [];
+
+        if (parsed.values.length > 0) {
+            const placeholders = parsed.values
+                .map(() => '?')
+                .join(',');
+
+            query += ` WHERE pc_id IN (${placeholders})`;
+            params.push(...parsed.values);
+        }
+
+        const [rows] = await db.query(query, params);
 
         return res.json({
             success: true,
+            selectedPcIds: parsed.values,
             stats: rows[0]
         });
+
     } catch (error) {
         const message = getErrorMessage(error);
 
@@ -569,7 +795,6 @@ router.get('/stats', async (req, res) => {
 
 // ==================================================
 // DELETE TRANSFER HISTORY
-// DELETE /api/file-distribution/history/:id
 // ==================================================
 
 router.delete('/history/:id', async (req, res) => {
@@ -618,9 +843,7 @@ router.delete('/history/:id', async (req, res) => {
             Number(remaining[0].total) === 0 &&
             storedFilename
         ) {
-            const safeFilename = path.basename(
-                storedFilename
-            );
+            const safeFilename = path.basename(storedFilename);
 
             const filePath = path.join(
                 uploadDirectory,
@@ -644,6 +867,7 @@ router.delete('/history/:id', async (req, res) => {
             message: 'Transfer history deleted successfully.',
             deletedId: transferId
         });
+
     } catch (error) {
         const message = getErrorMessage(error);
 
@@ -659,7 +883,6 @@ router.delete('/history/:id', async (req, res) => {
 
 // ==================================================
 // SHARED FILES - UPLOAD AND DISTRIBUTE
-// POST /api/file-distribution/upload
 // ==================================================
 
 router.post(
@@ -667,9 +890,7 @@ router.post(
 
     (req, res, next) => {
         upload.single('file')(req, res, error => {
-            if (!error) {
-                return next();
-            }
+            if (!error) return next();
 
             if (error instanceof multer.MulterError) {
                 return res.status(400).json({
@@ -705,6 +926,16 @@ router.post(
                 return res.status(400).json({
                     success: false,
                     message: 'Please select a file.'
+                });
+            }
+
+            if (isInstallerFile(req.file.originalname)) {
+                fs.unlink(req.file.path, () => {});
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        'Installer files are not allowed here. Please use Software Deployment.'
                 });
             }
 
@@ -749,7 +980,6 @@ router.post(
                 });
             }
 
-            // Create pending transfer records.
             connection = await db.getConnection();
 
             try {
@@ -787,9 +1017,11 @@ router.post(
                 await connection.commit();
 
                 transferRecordsCreated = true;
+
             } catch (error) {
                 await connection.rollback();
                 throw error;
+
             } finally {
                 connection.release();
                 connection = null;
@@ -805,7 +1037,6 @@ router.post(
                 `${TARGET_FOLDER}\\${safeFilename}`;
 
             const results = [];
-
             const performedBy = getPerformedBy(req);
 
             for (const target of transferTargets) {
@@ -847,6 +1078,7 @@ router.post(
                         fileSize:
                             uploadResult.size || req.file.size
                     });
+
                 } catch (error) {
                     const errorMessage = getErrorMessage(error);
 
@@ -917,6 +1149,7 @@ router.post(
                 failed: failedCount,
                 results
             });
+
         } catch (error) {
             const errorMessage = getErrorMessage(error);
 
@@ -954,6 +1187,7 @@ router.post(
                             });
                         }
                     }
+
                 } catch (updateError) {
                     console.error(
                         'Failed to update transfer records:',
@@ -971,6 +1205,7 @@ router.post(
                 message: 'Failed to distribute the file.',
                 error: errorMessage
             });
+
         } finally {
             if (connection) {
                 connection.release();
@@ -1012,6 +1247,11 @@ router.get('/remote-files/:pcId', async (req, res) => {
         explorer = await openRemoteExplorer(
             session,
             pc.meshcentral_node_id
+        );
+
+        await ensureCpcmFolders(
+            explorer,
+            'CPCM-Received'
         );
 
         const remoteItems = await explorer.ls(
@@ -1063,6 +1303,7 @@ router.get('/remote-files/:pcId', async (req, res) => {
             total: files.length,
             files
         });
+
     } catch (error) {
         const errorMessage = getErrorMessage(error);
 
@@ -1076,6 +1317,7 @@ router.get('/remote-files/:pcId', async (req, res) => {
             message: 'Failed to load files from the selected Sub PC.',
             error: errorMessage
         });
+
     } finally {
         await closeRemoteExplorer(explorer);
 
@@ -1095,6 +1337,11 @@ router.get('/remote-files/:pcId', async (req, res) => {
 // ==================================================
 // RECEIVED FILES - RECEIVE SELECTED FILES
 // POST /api/file-distribution/remote-files/:pcId/receive
+//
+// FIX:
+// Each Sub PC gets its own folder on the Main PC.
+// Example:
+// C:\CPCM\CPCM-Received\DESKTOP-VK35HOP\report.pdf
 // ==================================================
 
 router.post(
@@ -1127,6 +1374,27 @@ router.post(
                 });
             }
 
+            // Create a separate destination folder for this PC.
+            const pcFolderName = getSafeFolderName(
+                pc.pc_name
+            );
+
+            const pcReceivedFolder = path.join(
+                MAIN_RECEIVED_FOLDER,
+                pcFolderName
+            );
+
+            // Automatically create the PC folder if it does not exist.
+            fs.mkdirSync(
+                pcReceivedFolder,
+                { recursive: true }
+            );
+
+            console.log(
+                '[File Distribution] Main PC receive folder:',
+                pcReceivedFolder
+            );
+
             session = await createMeshCentralSession();
 
             await getMeshCentralDevice(
@@ -1139,25 +1407,39 @@ router.post(
                 pc.meshcentral_node_id
             );
 
-            // Read the current remote folder again.
-            // This prevents arbitrary remote paths.
+            await ensureCpcmFolders(
+                explorer,
+                'CPCM-Received'
+            );
+
             const remoteItems = await explorer.ls(
                 REMOTE_RECEIVED_FOLDER
             );
 
+            // Only receive actual files, not directories.
             const availableFiles = (
                 Array.isArray(remoteItems) ? remoteItems : []
             )
                 .filter(item => Number(item.t) === 3)
-                .map(item => ({
-                    name: String(item.n || ''),
-                    size: Number(item.s || 0),
-                    path: path.win32.join(
-                        REMOTE_RECEIVED_FOLDER,
-                        String(item.n || '')
-                    )
-                }));
+                .map(item => {
+                    const name = String(item.n || '');
 
+                    return {
+                        name,
+                        size: Number(item.s || 0),
+                        path: path.win32.join(
+                            REMOTE_RECEIVED_FOLDER,
+                            name
+                        )
+                    };
+                })
+                .filter(item =>
+                    item.name &&
+                    item.name !== '.' &&
+                    item.name !== '..'
+                );
+
+            // Validate selected remote paths.
             const requestedPaths = new Set(
                 requestedFiles
                     .filter(item => typeof item === 'string')
@@ -1189,7 +1471,6 @@ router.post(
             }
 
             const performedBy = getPerformedBy(req);
-
             const results = [];
 
             for (const remoteFile of filesToReceive) {
@@ -1216,7 +1497,6 @@ router.post(
                         remoteFile.name
                     );
 
-                    // Do not overwrite existing files on Main PC.
                     const extension = path.extname(safeName);
 
                     const baseName = path.basename(
@@ -1227,24 +1507,27 @@ router.post(
                     let finalName = safeName;
                     let counter = 1;
 
+                    // IMPORTANT:
+                    // Save inside the current PC's folder,
+                    // not directly inside CPCM-Received.
                     localPath = path.join(
-                        MAIN_RECEIVED_FOLDER,
+                        pcReceivedFolder,
                         finalName
                     );
 
+                    // Do not overwrite existing files.
                     while (fs.existsSync(localPath)) {
                         finalName =
                             `${baseName}_${counter}${extension}`;
 
                         localPath = path.join(
-                            MAIN_RECEIVED_FOLDER,
+                            pcReceivedFolder,
                             finalName
                         );
 
                         counter += 1;
                     }
 
-                    // Download and WAIT for stream completion.
                     await downloadRemoteFile(
                         session,
                         pc.meshcentral_node_id,
@@ -1286,7 +1569,7 @@ router.post(
                         ipAddress: pc.ip_address,
                         status: 'success',
                         description:
-                            `Received file "${remoteFile.name}" from ${pc.pc_name} to the Main PC.`,
+                            `Received file "${remoteFile.name}" from ${pc.pc_name} to Main PC folder "${pcFolderName}".`,
                         performedBy
                     });
 
@@ -1294,18 +1577,21 @@ router.post(
                         name: remoteFile.name,
                         savedAs: finalName,
                         size: receivedSize,
-                        status: 'completed'
+                        status: 'completed',
+                        pcName: pc.pc_name,
+                        destination: localPath
                     });
 
                     console.log(
-                        `Received file successfully: ${finalName}`
+                        `Received file successfully: ${localPath}`
                     );
+
                 } catch (fileError) {
                     const errorMessage = getErrorMessage(
                         fileError
                     );
 
-                    // Delete incomplete or failed download.
+                    // Remove incomplete downloads.
                     if (
                         localPath &&
                         fs.existsSync(localPath)
@@ -1365,12 +1651,13 @@ router.post(
                                 : 'Failed to receive the selected files.',
 
                     pcName: pc.pc_name,
-                    destination: MAIN_RECEIVED_FOLDER,
+                    destination: pcReceivedFolder,
                     total: results.length,
                     completed,
                     failed,
                     results
                 });
+
         } catch (error) {
             const errorMessage = getErrorMessage(error);
 
@@ -1384,6 +1671,7 @@ router.post(
                 message: 'Failed to receive files from the selected Sub PC.',
                 error: errorMessage
             });
+
         } finally {
             await closeRemoteExplorer(explorer);
 

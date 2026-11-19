@@ -19,6 +19,9 @@ const uploadDirectory = path.join(
   'software-packages'
 );
 
+// Root folder + installer folder on the sub PC.
+// Both are created automatically if they do not exist.
+const remoteRootDirectory = 'C:\\CPCM';
 const remoteDirectory = 'C:\\CPCM\\CPCM-Installers';
 
 const COMMAND_TIMEOUT = 180000;
@@ -106,6 +109,42 @@ function getErrorMessage(error) {
   }
 
   return String(error || 'Unknown error occurred.');
+}
+
+// ==================================================
+// OFFLINE PC ERROR HELPERS
+// ==================================================
+
+function isOfflineError(error) {
+  const message = getErrorMessage(error).toLowerCase();
+
+  const offlineIndicators = [
+    'agent not connected',
+    'agent is not connected',
+    'device offline',
+    'pc is offline',
+    'node offline',
+    'not connected',
+    'no route to host',
+    'connection refused',
+    'file explorer connection timed out',
+    'could not connect to remote file explorer',
+    'remote file explorer initialization timed out',
+    'unable to route',
+    'failed to connect'
+  ];
+
+  return offlineIndicators.some((indicator) =>
+    message.includes(indicator)
+  );
+}
+
+function getPCDeploymentError(error, pcName) {
+  if (isOfflineError(error)) {
+    return `${pcName} is offline or its MeshCentral agent is not connected. Please turn on the PC and try again.`;
+  }
+
+  return getErrorMessage(error);
 }
 
 function isValidId(value) {
@@ -417,6 +456,32 @@ async function createMeshCentralSession() {
 }
 
 // ==================================================
+// REMOTE COMMAND HELPER
+// ==================================================
+
+async function runRemotePowerShell(
+  session,
+  nodeId,
+  command,
+  timeout = COMMAND_TIMEOUT
+) {
+  nodeId = validateNodeId(nodeId);
+
+  const result = await withTimeout(
+    session.run_command(
+      [nodeId],
+      command,
+      { powershell: true },
+      timeout
+    ),
+    timeout + 5000,
+    'Remote PowerShell command timed out.'
+  );
+
+  return getCommandOutput(result, nodeId);
+}
+
+// ==================================================
 // REMOTE FILE EXPLORER
 // ==================================================
 
@@ -436,34 +501,195 @@ async function closeRemoteFiles(remoteFiles) {
 }
 
 // --------------------------------------------------
-// CHECK EXISTING REMOTE INSTALLER FOLDER
-// Does NOT create a new folder.
+// STEP A: CREATE REMOTE FOLDERS (FIRST TIME / AUTO)
+// Uses PowerShell on the sub PC, so nested folders
+// (C:\CPCM and C:\CPCM\CPCM-Installers) are created
+// in one go. If the folders already exist nothing
+// is changed.
 // --------------------------------------------------
 
-async function ensureRemoteFolder(remoteFiles) {
+async function ensureRemoteFolderExists(session, nodeId) {
+  nodeId = validateNodeId(nodeId);
+
+  console.log(
+    `[Deploy] Making sure remote folder exists: ${remoteDirectory}`
+  );
+
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+
+    `$root = '${escapePowerShellString(remoteRootDirectory)}'`,
+    `$folder = '${escapePowerShellString(remoteDirectory)}'`,
+
+    'try {',
+
+    '  if (-not (Test-Path -LiteralPath $root -PathType Container)) {',
+    '    New-Item -ItemType Directory -Path $root -Force | Out-Null',
+    '  }',
+
+    '  if (-not (Test-Path -LiteralPath $folder -PathType Container)) {',
+    '    New-Item -ItemType Directory -Path $folder -Force | Out-Null',
+    "    Write-Output 'CPCM_FOLDER_CREATED'",
+    '  }',
+
+    '  if (Test-Path -LiteralPath $folder -PathType Container) {',
+    "    Write-Output 'CPCM_FOLDER_READY'",
+    '  } else {',
+    "    Write-Output 'CPCM_FOLDER_MISSING'",
+    '  }',
+
+    '} catch {',
+    '  Write-Output ("CPCM_FOLDER_ERROR: " + $_.Exception.Message)',
+    '}',
+  ].join('\r\n');
+
+  const output = await runRemotePowerShell(
+    session,
+    nodeId,
+    command,
+    COMMAND_TIMEOUT
+  );
+
+  console.log(
+    '[Deploy] Folder check output:',
+    output.trim() || '(empty)'
+  );
+
+  if (output.includes('CPCM_FOLDER_CREATED')) {
     console.log(
-        `[Deploy] Checking existing folder: ${remoteDirectory}`
+      `[Deploy] Remote folder created: ${remoteDirectory}`
     );
+  }
 
-    const existingFolder = await withTimeout(
-        remoteFiles.ls(remoteDirectory),
-        COMMAND_TIMEOUT,
-        'Remote installer folder check timed out.'
+  if (!output.includes('CPCM_FOLDER_READY')) {
+    throw new Error(
+      `Could not create remote folder ${remoteDirectory}. Output: ${
+        output.trim().slice(-500) || '(empty)'
+      }`
     );
+  }
 
-    if (!Array.isArray(existingFolder)) {
-        throw new Error(
-            `Existing folder not found or cannot be accessed: ${remoteDirectory}`
-        );
-    }
-
-    console.log(
-        `[Deploy] Existing installer folder found. Files: ${existingFolder.length}`
-    );
-
-    return existingFolder;
+  console.log(
+    `[Deploy] Remote installer folder ready: ${remoteDirectory}`
+  );
 }
 
+// --------------------------------------------------
+// STEP B: CHECK FOLDER THROUGH FILE EXPLORER
+// Tries ls first. If the folder is missing it tries
+// to create it with mkdir (fallback), then lists again.
+// --------------------------------------------------
+
+async function listRemoteFolder(remoteFiles, folderPath) {
+  try {
+    const entries = await withTimeout(
+      remoteFiles.ls(folderPath),
+      COMMAND_TIMEOUT,
+      'Remote installer folder check timed out.'
+    );
+
+    return Array.isArray(entries) ? entries : null;
+  } catch (error) {
+    console.warn(
+      `[Deploy] Could not list ${folderPath}:`,
+      getErrorMessage(error)
+    );
+
+    return null;
+  }
+}
+
+async function ensureRemoteFolder(remoteFiles) {
+  console.log(
+    `[Deploy] Checking installer folder: ${remoteDirectory}`
+  );
+
+  let entries = await listRemoteFolder(
+    remoteFiles,
+    remoteDirectory
+  );
+
+  if (entries) {
+    console.log(
+      `[Deploy] Installer folder found. Files: ${entries.length}`
+    );
+
+    return entries;
+  }
+
+  // Folder not found -> create it (root first, then sub folder).
+  console.log(
+    '[Deploy] Installer folder not found. Creating it now...'
+  );
+
+  if (typeof remoteFiles.mkdir === 'function') {
+    for (const folder of [remoteRootDirectory, remoteDirectory]) {
+      try {
+        await withTimeout(
+          Promise.resolve(remoteFiles.mkdir(folder)),
+          COMMAND_TIMEOUT,
+          `Creating remote folder timed out: ${folder}`
+        );
+      } catch (error) {
+        // The folder may already exist; that is fine.
+        console.warn(
+          `[Deploy] mkdir ${folder}:`,
+          getErrorMessage(error)
+        );
+      }
+    }
+  }
+
+  entries = await listRemoteFolder(
+    remoteFiles,
+    remoteDirectory
+  );
+
+  if (!entries) {
+    throw new Error(
+      `Installer folder could not be created or accessed: ${remoteDirectory}`
+    );
+  }
+
+  console.log(
+    `[Deploy] Installer folder created. Files: ${entries.length}`
+  );
+
+  return entries;
+}
+
+// ==================================================
+// OPEN REMOTE FILE EXPLORER
+// ==================================================
+
+async function openRemoteFileExplorer(session, nodeId) {
+  const originalDomain = session._currentDomain;
+  let remoteFiles = null;
+
+  try {
+    session._currentDomain = null;
+
+    remoteFiles = await withTimeout(
+      session.file_explorer(nodeId, true),
+      COMMAND_TIMEOUT,
+      'MeshCentral File Explorer connection timed out.'
+    );
+  } finally {
+    session._currentDomain = originalDomain;
+  }
+
+  if (!remoteFiles) {
+    throw new Error('Could not open remote File Explorer.');
+  }
+
+  await withTimeout(
+    remoteFiles.initialized,
+    COMMAND_TIMEOUT,
+    'Remote File Explorer initialization timed out.'
+  );
+
+  return remoteFiles;
+}
 
 // ==================================================
 // PREPARE REMOTE FOLDER + UPLOAD INSTALLER
@@ -484,33 +710,32 @@ async function prepareAndUploadInstaller(
   const originalDomain = session._currentDomain;
   let remoteFiles = null;
   let uploadStream = null;
+  let step = 'starting';
 
   try {
-    console.log('[Deploy] Opening remote File Explorer...');
+    // 1. Create C:\CPCM\CPCM-Installers automatically (first time).
+    step = 'creating folder with PowerShell';
 
-    session._currentDomain = null;
-
-    remoteFiles = await withTimeout(
-      session.file_explorer(nodeId, true),
-      COMMAND_TIMEOUT,
-      'MeshCentral File Explorer connection timed out.'
-    );
-
-    session._currentDomain = originalDomain;
-
-    if (!remoteFiles) {
-      throw new Error('Could not open remote File Explorer.');
+    try {
+      await ensureRemoteFolderExists(session, nodeId);
+    } catch (error) {
+      // Not fatal: the File Explorer mkdir fallback below will retry.
+      console.warn(
+        '[Deploy] PowerShell folder step failed, using File Explorer fallback:',
+        getErrorMessage(error)
+      );
     }
 
-    await withTimeout(
-      remoteFiles.initialized,
-      COMMAND_TIMEOUT,
-      'Remote File Explorer initialization timed out.'
-    );
+    // 2. Open File Explorer.
+    step = 'opening remote File Explorer';
+    console.log('[Deploy] Opening remote File Explorer...');
+
+    remoteFiles = await openRemoteFileExplorer(session, nodeId);
 
     console.log('[Deploy] Remote File Explorer initialized.');
 
-    // Create C:\CPCM-Installers on the sub PC.
+    // 3. Confirm the folder is visible (creates it again if needed).
+    step = 'checking folder in File Explorer';
     await ensureRemoteFolder(remoteFiles);
 
     console.log('[Deploy] Remote installer folder ready.');
@@ -519,6 +744,8 @@ async function prepareAndUploadInstaller(
 
     console.log('[Deploy] Uploading installer:', remotePath);
     console.log('[Deploy] Installer size:', fileSize);
+
+    step = 'uploading installer file';
 
     uploadStream = fs.createReadStream(installerLocalPath);
 
@@ -571,7 +798,7 @@ async function prepareAndUploadInstaller(
     return true;
   } catch (error) {
     throw new Error(
-      `Remote installer preparation/upload failed: ${getErrorMessage(error)}`
+      `Remote installer preparation/upload failed (step: ${step}): ${getErrorMessage(error)}`
     );
   } finally {
     session._currentDomain = originalDomain;
@@ -778,32 +1005,6 @@ function parseInstallStatus(output) {
   } catch {
     return null;
   }
-}
-
-// ==================================================
-// REMOTE COMMAND HELPER
-// ==================================================
-
-async function runRemotePowerShell(
-  session,
-  nodeId,
-  command,
-  timeout = COMMAND_TIMEOUT
-) {
-  nodeId = validateNodeId(nodeId);
-
-  const result = await withTimeout(
-    session.run_command(
-      [nodeId],
-      command,
-      { powershell: true },
-      timeout
-    ),
-    timeout + 5000,
-    'Remote PowerShell command timed out.'
-  );
-
-  return getCommandOutput(result, nodeId);
 }
 
 // ==================================================
@@ -1107,7 +1308,8 @@ async function deployToPC(
 
     const remotePath = `${remoteDirectory}\\${safeFilename}`;
 
-    // Step 1: create C:\CPCM-Installers and copy the installer.
+    // Step 1: auto-create C:\CPCM\CPCM-Installers (if missing)
+    // and copy the installer.
 
     throwIfCancelled(ctx);
 
@@ -1172,9 +1374,17 @@ async function deployToPC(
 // ==================================================
 
 async function runDeployment({ requestId, pcs, software, targetIds }) {
-  let session;
+  let session = null;
+
+  if (!pcs || pcs.length === 0) {
+    console.log(
+      `[Deploy] Request ${requestId}: No online PCs to deploy.`
+    );
+    return;
+  }
 
   try {
+    // Create one MeshCentral session for online PCs only.
     session = await createMeshCentralSession();
 
     for (const pc of pcs) {
@@ -1183,6 +1393,23 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
       let markedSuccess = false;
 
       try {
+        // Check current PC status again before connecting.
+        const [currentPC] = await db.query(
+          `SELECT status
+           FROM pcs
+           WHERE id = ?`,
+          [pc.id]
+        );
+
+        if (
+          !currentPC.length ||
+          String(currentPC[0].status).toLowerCase() !== 'online'
+        ) {
+          throw new Error(
+            'PC is offline. Please turn on the PC and try again.'
+          );
+        }
+
         await db.query(
           `UPDATE software_install_targets
            SET status = 'In Progress',
@@ -1190,7 +1417,10 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
                started_at = NOW(),
                completed_at = NULL
            WHERE id = ?`,
-          ['Connecting to remote PC and copying installer.', targetId]
+          [
+            'PC is online. Connecting to MeshCentral and copying installer.',
+            targetId
+          ]
         );
 
         console.log('');
@@ -1225,8 +1455,6 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
           throw error;
         }
 
-        // Final message (e.g. install result). Status stays Success.
-
         await db.query(
           `UPDATE software_install_targets
            SET status = 'Success',
@@ -1236,14 +1464,19 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
         );
 
         console.log(`[Deploy] SUCCESS: ${pc.pc_name}`);
-      } catch (error) {
-        const message = getErrorMessage(error);
 
-        console.error(`[Deploy] FAILED: ${pc.pc_name}`, message);
+      } catch (error) {
+        const message = getPCDeploymentError(error, pc.pc_name);
+
+        console.error(
+          `[Deploy] FAILED: ${pc.pc_name}`,
+          message
+        );
 
         try {
           if (markedSuccess) {
-            // Installer already copied; only a later step failed.
+            // Installer was copied successfully.
+            // Keep Success if only the optional installation step failed.
             await db.query(
               `UPDATE software_install_targets
                SET status = 'Success',
@@ -1251,7 +1484,7 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
                WHERE id = ?`,
               [
                 `Installer copied. Later step failed: ${message}`.slice(0, 1000),
-                targetId,
+                targetId
               ]
             );
           } else {
@@ -1274,6 +1507,7 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
     }
 
     console.log(`[Deploy] Request ${requestId} completed.`);
+
   } catch (error) {
     const message = getErrorMessage(error);
 
@@ -1289,7 +1523,7 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
            AND status IN ('Pending', 'In Progress')`,
         [
           `Deployment could not continue: ${message}`.slice(0, 1000),
-          requestId,
+          requestId
         ]
       );
     } catch (updateError) {
@@ -1298,11 +1532,11 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
         getErrorMessage(updateError)
       );
     }
+
   } finally {
     if (session) {
       try {
         await session.close();
-
         console.log('[Deploy] MeshCentral session closed.');
       } catch (error) {
         console.error(
@@ -1346,159 +1580,139 @@ async function markInterruptedDeployments() {
 }
 
 markInterruptedDeployments();
+
 // ==================================================
 // GET EXISTING INSTALLER FILES FROM SUB PC
 // GET /api/software/remote-installers/:pcId
+// If the folder does not exist yet (first time),
+// it is created automatically and an empty list
+// is returned.
 // ==================================================
 
 router.get(
-    '/remote-installers/:pcId',
-    authenticateToken,
-    async (req, res) => {
-        let session = null;
-        let remoteFiles = null;
+  '/remote-installers/:pcId',
+  authenticateToken,
+  async (req, res) => {
+    let session = null;
+    let remoteFiles = null;
 
+    try {
+      const pcId = Number(req.params.pcId);
+
+      if (!isValidId(pcId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid PC ID.'
+        });
+      }
+
+      // Get selected PC from database.
+      const [pcs] = await db.query(
+        `SELECT
+            id,
+            pc_name,
+            meshcentral_node_id
+         FROM pcs
+         WHERE id = ?`,
+        [pcId]
+      );
+
+      if (!pcs.length) {
+        return res.status(404).json({
+          success: false,
+          message: 'PC not found.'
+        });
+      }
+
+      const pc = pcs[0];
+
+      const nodeId = validateNodeId(
+        pc.meshcentral_node_id
+      );
+
+      // Connect to MeshCentral.
+      session = await createMeshCentralSession();
+
+      // Create the remote folders first if they do not exist.
+      await ensureRemoteFolderExists(session, nodeId);
+
+      remoteFiles = await openRemoteFileExplorer(session, nodeId);
+
+      // Read the folder (creates it again only if still missing).
+      const entries = await ensureRemoteFolder(remoteFiles);
+
+      const installerFiles = entries
+        .filter((entry) => {
+          const name = String(
+            entry?.n || entry?.name || ''
+          );
+
+          const extension = path
+            .extname(name)
+            .toLowerCase();
+
+          return (
+            !entry?.t &&
+            ['.msi', '.exe'].includes(extension)
+          );
+        })
+        .map((entry) => {
+          const name = String(
+            entry?.n || entry?.name || ''
+          );
+
+          return {
+            name,
+            extension: path
+              .extname(name)
+              .toLowerCase(),
+            size: Number(
+              entry?.s || entry?.size || 0
+            ),
+            path: `${remoteDirectory}\\${name}`
+          };
+        });
+
+      return res.json({
+        success: true,
+        pc: {
+          id: pc.id,
+          name: pc.pc_name
+        },
+        folder: remoteDirectory,
+        total: installerFiles.length,
+        files: installerFiles
+      });
+
+    } catch (error) {
+      console.error(
+        '[Software] Remote installer listing error:',
+        getErrorMessage(error)
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to load installer files from Sub PC.',
+        error: getErrorMessage(error)
+      });
+
+    } finally {
+      await closeRemoteFiles(remoteFiles);
+
+      if (session) {
         try {
-            const pcId = Number(req.params.pcId);
-
-            if (!isValidId(pcId)) {
-                return res.status(400).json({
-                    success: false,
-                    message: 'Invalid PC ID.'
-                });
-            }
-
-            // Get selected PC from database.
-            const [pcs] = await db.query(
-                `SELECT
-                    id,
-                    pc_name,
-                    meshcentral_node_id
-                 FROM pcs
-                 WHERE id = ?`,
-                [pcId]
-            );
-
-            if (!pcs.length) {
-                return res.status(404).json({
-                    success: false,
-                    message: 'PC not found.'
-                });
-            }
-
-            const pc = pcs[0];
-
-            const nodeId = validateNodeId(
-                pc.meshcentral_node_id
-            );
-
-            // Connect to MeshCentral.
-            session = await createMeshCentralSession();
-
-            const originalDomain = session._currentDomain;
-
-            try {
-                session._currentDomain = null;
-
-                remoteFiles = await withTimeout(
-                    session.file_explorer(nodeId, true),
-                    COMMAND_TIMEOUT,
-                    'Could not connect to remote File Explorer.'
-                );
-
-            } finally {
-                session._currentDomain = originalDomain;
-            }
-
-            if (!remoteFiles) {
-                throw new Error(
-                    'Could not open remote File Explorer.'
-                );
-            }
-
-            await withTimeout(
-                remoteFiles.initialized,
-                COMMAND_TIMEOUT,
-                'Remote File Explorer initialization timed out.'
-            );
-
-            // Read existing folder only.
-            // No mkdir() call here.
-            const entries = await ensureRemoteFolder(
-                remoteFiles
-            );
-
-            const installerFiles = entries
-                .filter(entry => {
-                    const name = String(
-                        entry?.n || entry?.name || ''
-                    );
-
-                    const extension = path
-                        .extname(name)
-                        .toLowerCase();
-
-                    return (
-                        !entry?.t &&
-                        ['.msi', '.exe'].includes(extension)
-                    );
-                })
-                .map(entry => {
-                    const name = String(
-                        entry?.n || entry?.name || ''
-                    );
-
-                    return {
-                        name,
-                        extension: path
-                            .extname(name)
-                            .toLowerCase(),
-                        size: Number(
-                            entry?.s || entry?.size || 0
-                        ),
-                        path: `${remoteDirectory}\\${name}`
-                    };
-                });
-
-            return res.json({
-                success: true,
-                pc: {
-                    id: pc.id,
-                    name: pc.pc_name
-                },
-                folder: remoteDirectory,
-                total: installerFiles.length,
-                files: installerFiles
-            });
-
+          await session.close();
         } catch (error) {
-            console.error(
-                '[Software] Remote installer listing error:',
-                getErrorMessage(error)
-            );
-
-            return res.status(500).json({
-                success: false,
-                message: 'Failed to load installer files from Sub PC.',
-                error: getErrorMessage(error)
-            });
-
-        } finally {
-            await closeRemoteFiles(remoteFiles);
-
-            if (session) {
-                try {
-                    await session.close();
-                } catch (error) {
-                    console.warn(
-                        '[Software] Session close warning:',
-                        getErrorMessage(error)
-                    );
-                }
-            }
+          console.warn(
+            '[Software] Session close warning:',
+            getErrorMessage(error)
+          );
         }
+      }
     }
+  }
 );
+
 // ==================================================
 // SOFTWARE PACKAGES
 // ==================================================
@@ -2140,6 +2354,8 @@ router.delete(
 // ==================================================
 
 // POST /api/software/requests
+// Creates history for all selected PCs.
+// Deploys only to online PCs.
 // Responds immediately (202) and deploys in the background.
 
 router.post(
@@ -2153,7 +2369,10 @@ router.post(
       ? req.body.pc_ids
       : [];
 
-    const validPcIds = requestedPcIds.map(Number).filter(isValidId);
+    const validPcIds = requestedPcIds
+      .map(Number)
+      .filter(isValidId);
+
     const pcIds = [...new Set(validPcIds)];
 
     if (
@@ -2173,9 +2392,10 @@ router.post(
       await columnsReady;
 
       connection = await db.getConnection();
+
       await connection.beginTransaction();
 
-      // 1. Approved software
+      // 1. Get approved software.
 
       const [softwareRows] = await connection.query(
         `SELECT
@@ -2202,6 +2422,8 @@ router.post(
 
       const software = softwareRows[0];
 
+      // Check installer on CPCM server.
+
       try {
         getInstallerLocalPath(software.installer_path);
       } catch (error) {
@@ -2213,12 +2435,16 @@ router.post(
         });
       }
 
-      // 2. Target PCs
+      // 2. Get selected PCs.
 
       const placeholders = pcIds.map(() => '?').join(', ');
 
       const [pcs] = await connection.query(
-        `SELECT id, pc_name, meshcentral_node_id, status
+        `SELECT
+           id,
+           pc_name,
+           meshcentral_node_id,
+           status
          FROM pcs
          WHERE id IN (${placeholders})`,
         pcIds
@@ -2233,20 +2459,34 @@ router.post(
         });
       }
 
-      for (const pc of pcs) {
-        try {
-          validateNodeId(pc.meshcentral_node_id);
-        } catch (error) {
-          await connection.rollback();
+      // 3. Separate online and offline PCs.
 
-          return res.status(400).json({
-            success: false,
-            message: `${pc.pc_name}: ${getErrorMessage(error)}`,
-          });
+      const onlinePCs = [];
+      const offlinePCs = [];
+
+      for (const pc of pcs) {
+        const isOnline =
+          String(pc.status || '').toLowerCase() === 'online';
+
+        if (isOnline) {
+          try {
+            validateNodeId(pc.meshcentral_node_id);
+          } catch (error) {
+            await connection.rollback();
+
+            return res.status(400).json({
+              success: false,
+              message: `${pc.pc_name}: ${getErrorMessage(error)}`,
+            });
+          }
+
+          onlinePCs.push(pc);
+        } else {
+          offlinePCs.push(pc);
         }
       }
 
-      // 3. Create request + targets
+      // 4. Create installation request.
 
       const [requestResult] = await connection.query(
         `INSERT INTO software_install_requests
@@ -2256,50 +2496,116 @@ router.post(
       );
 
       const requestId = requestResult.insertId;
+
       const targetIds = new Map();
 
+      // 5. Create history records for every selected PC.
+      // Offline PCs are immediately marked as Failed.
+
       for (const pc of pcs) {
+        const isOnline =
+          String(pc.status || '').toLowerCase() === 'online';
+
+        const initialStatus = isOnline
+          ? 'Pending'
+          : 'Failed';
+
+        const initialMessage = isOnline
+          ? 'PC is online. Waiting for deployment.'
+          : 'PC is offline. Please turn on the PC and try again.';
+
         const [targetResult] = await connection.query(
           `INSERT INTO software_install_targets
-           (request_id, pc_id, pc_name, status, message)
-           VALUES (?, ?, ?, 'Pending', ?)`,
-          [requestId, pc.id, pc.pc_name, 'Installation request created.']
+           (
+             request_id,
+             pc_id,
+             pc_name,
+             status,
+             message,
+             completed_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            requestId,
+            pc.id,
+            pc.pc_name,
+            initialStatus,
+            initialMessage,
+            isOnline ? null : new Date()
+          ]
         );
 
         targetIds.set(pc.id, targetResult.insertId);
       }
 
+      // 6. Commit database transaction.
+
       await connection.commit();
+
       connection.release();
       connection = null;
 
-      // 4. Respond immediately, deploy in the background.
+      // 7. Respond to frontend.
 
       res.status(202).json({
         success: true,
-        message: `Installation request submitted for ${pcs.length} PC(s). Check Installation History for progress.`,
+
+        message:
+          `Installation request submitted. ` +
+          `${onlinePCs.length} PC(s) online, ` +
+          `${offlinePCs.length} PC(s) offline.`,
+
         request_id: requestId,
+
         software_name: software.software_name,
+
         total_targets: pcs.length,
+
+        online_targets: onlinePCs.length,
+
+        offline_targets: offlinePCs.length,
+
+        offline_pcs: offlinePCs.map((pc) => pc.pc_name)
       });
 
-      runDeployment({ requestId, pcs, software, targetIds }).catch(
-        (error) => {
+      // 8. Deploy only to online PCs.
+      // Never create a MeshCentral session for an all-offline request.
+
+      if (onlinePCs.length > 0) {
+        runDeployment({
+          requestId,
+          pcs: onlinePCs,
+          software,
+          targetIds
+        }).catch((error) => {
           console.error(
             '[Deploy] Background deployment crashed:',
             getErrorMessage(error)
           );
-        }
-      );
+        });
+      } else {
+        console.log(
+          `[Deploy] Request ${requestId}: All selected PCs are offline.`
+        );
+      }
+
     } catch (error) {
       const message = getErrorMessage(error);
 
-      console.error('[Software] Deployment error:', message);
+      console.error(
+        '[Software] Deployment request error:',
+        message
+      );
 
       if (connection) {
         try {
           await connection.rollback();
-        } catch {}
+        } catch (rollbackError) {
+          console.error(
+            '[Software] Rollback error:',
+            getErrorMessage(rollbackError)
+          );
+        }
       }
 
       if (!res.headersSent) {
@@ -2309,6 +2615,7 @@ router.post(
           error: message,
         });
       }
+
     } finally {
       if (connection) {
         connection.release();
