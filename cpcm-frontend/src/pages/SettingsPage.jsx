@@ -659,76 +659,121 @@ function SettingsPage({ onRefresh, authToken }) {
   // SYNCHRONIZE MESHCENTRAL DEVICES
   // ==================================================
 
-  const handleMeshSync = async () => {
-    if (syncLoading || meshLoading) return
+  // ==================================================
+// SYNCHRONIZE MESHCENTRAL DEVICES
+// POST /api/pcs/sync-meshcentral
+// ==================================================
 
-    setSyncLoading(true)
-    setMessage(null)
+const handleMeshSync = async () => {
+  if (syncLoading || meshLoading) return
 
-    try {
-      const response = await fetch(
-        `${getApiUrl()}/api/meshcentral/sync`,
-        {
-          method: 'POST',
-          headers: getAuthHeaders(),
-          signal: AbortSignal.timeout(120000),
-        },
+  if (!authToken) {
+    showMessage(
+      'error',
+      'Authentication token is missing. Please log in again.',
+    )
+    return
+  }
+
+  setSyncLoading(true)
+  setMessage(null)
+
+  try {
+    const response = await fetch(
+      `${getApiUrl()}/api/pcs/sync-meshcentral`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        signal: AbortSignal.timeout(120000),
+        cache: 'no-store',
+      },
+    )
+
+    const data = await response.json().catch(() => ({}))
+
+    // Handle failed or busy synchronization.
+    if (
+      !response.ok ||
+      data.success !== true ||
+      data.busy === true
+    ) {
+      throw new Error(
+        data.message ||
+          `Synchronization failed (HTTP ${response.status}).`,
       )
+    }
 
-      const data = await response.json().catch(() => ({}))
+    // Calculate synchronized device count.
+    const total = Number(data.total ?? 0)
 
-      if (!response.ok || data.success !== true) {
-        throw new Error(
-          data.message ||
-            `Synchronization failed (HTTP ${response.status}).`,
+    const added = Number(data.added ?? 0)
+    const updated = Number(data.updated ?? 0)
+
+    const synced = added + updated
+
+    const failed = Number(data.failed ?? 0)
+    const skipped = Number(data.skipped ?? 0)
+
+    // Update MeshCentral status.
+    setMeshStatus('connected')
+
+    setMeshMessage(
+      `Synchronization completed. Total: ${total}, Added: ${added}, Updated: ${updated}, Synced: ${synced}.`,
+    )
+
+    showMessage(
+      'success',
+      `MeshCentral synchronization completed. Total: ${total}, Added: ${added}, Updated: ${updated}, Synced: ${synced}.`,
+    )
+
+    // Refresh PC inventory after successful synchronization.
+    if (typeof onRefreshRef.current === 'function') {
+      try {
+        await onRefreshRef.current()
+      } catch (refreshError) {
+        console.error(
+          'PC Inventory refresh failed:',
+          refreshError,
+        )
+
+        showMessage(
+          'error',
+          `Synchronization completed (${synced}/${total}), but PC Inventory refresh failed.`,
         )
       }
-
-      const total = Number(data.total ?? 0)
-      const synced = Number(data.synced ?? 0)
-
-      setMeshStatus('connected')
-
-      setMeshMessage(
-        `Synchronization completed. Total: ${total}, Synced: ${synced}.`,
-      )
-
-      showMessage(
-        'success',
-        `MeshCentral synchronization completed. Total devices: ${total}, Synced devices: ${synced}.`,
-      )
-
-      if (typeof onRefreshRef.current === 'function') {
-        try {
-          await onRefreshRef.current()
-        } catch (refreshError) {
-          console.error(
-            'PC Inventory refresh failed:',
-            refreshError,
-          )
-
-          showMessage(
-            'error',
-            `Devices synchronized successfully (${synced}/${total}), but PC Inventory refresh failed.`,
-          )
-        }
-      }
-    } catch (error) {
-      console.error(
-        'MeshCentral synchronization error:',
-        error,
-      )
-
-      showMessage(
-        'error',
-        error.name === 'TimeoutError'
-          ? 'Synchronization timed out. Please check the backend terminal.'
-          : error.message || 'Unable to synchronize devices.',
-      )
-    } finally {
-      setSyncLoading(false)
     }
+
+    // Log summary for debugging.
+    console.log('MeshCentral synchronization completed:', {
+      total,
+      added,
+      updated,
+      synced,
+      failed,
+      skipped,
+    })
+
+  } catch (error) {
+    console.error(
+      'MeshCentral synchronization error:',
+      error,
+    )
+
+    const errorMessage =
+      error.name === 'TimeoutError' ||
+      error.name === 'AbortError'
+        ? 'Synchronization timed out. Please check the backend terminal.'
+        : error.message ||
+          'Unable to synchronize devices.'
+
+    showMessage('error', errorMessage)
+
+    setMeshMessage(errorMessage)
+
+  } finally {
+    setSyncLoading(false)
   }
+}
 
   // ==================================================
   // DOWNLOAD DATABASE BACKUP

@@ -1,11 +1,9 @@
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   Monitor,
   MonitorCheck,
   MonitorX,
-  MapPin,
   RefreshCw,
   Search,
   Power,
@@ -20,6 +18,12 @@ import {
 } from 'lucide-react'
 
 import { useAlert } from '../context/AlertContext'
+import {
+  LocationLabel,
+  SlotBadge,
+  getLocationSummary,
+  getPCSearchText,
+} from './PCLocationInfo'
 
 const API_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:5000'
@@ -318,21 +322,33 @@ function PowerManagement({ authToken, onLogout }) {
   }, [loadPCs])
 
   // ==========================================
-  // FILTER PCs
+  // FILTER + SORT PCs
+  // Search: name, IP, table, slot, OS.
+  // Order: PC ID ascending.
   // ==========================================
 
   const filteredPCs = useMemo(() => {
     const query = search.trim().toLowerCase()
 
-    if (!query) return pcs
+    const list = query
+      ? pcs.filter(pc => getPCSearchText(pc).includes(query))
+      : pcs
 
-    return pcs.filter(pc =>
-      [pc.pc_name, pc.ip_address, pc.location]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .includes(query)
-    )
+    // Display PCs in ascending PC ID order.
+    return [...list].sort((a, b) => {
+      const idA = Number(a.id)
+      const idB = Number(b.id)
+
+      if (Number.isFinite(idA) && Number.isFinite(idB)) {
+        return idA - idB
+      }
+
+      return String(a.id ?? '').localeCompare(
+        String(b.id ?? ''),
+        undefined,
+        { numeric: true, sensitivity: 'base' },
+      )
+    })
   }, [pcs, search])
 
   const selectedPCs = useMemo(
@@ -437,17 +453,6 @@ function PowerManagement({ authToken, onLogout }) {
         ? `${POWER_API_URL}/bulk`
         : `${POWER_API_URL}/${encodeURIComponent(targets[0].id)}`
 
-      console.log('POWER TARGETS:', targets)
-
-      console.log(
-        'POWER PC IDS:',
-        targets.map(pc => ({
-          id: pc.id,
-          convertedId: Number(pc.id),
-          name: pc.pc_name,
-        }))
-      )
-
       const requestBody = isBulk
         ? {
             pcIds: targets.map(pc => Number(pc.id)),
@@ -494,6 +499,7 @@ function PowerManagement({ authToken, onLogout }) {
             action: type,
             pc_name: result.pc || pc?.pc_name || `PC ${result.pcId}`,
             ip_address: pc?.ip_address || '',
+            place: pc ? getLocationSummary(pc) : '',
             time: new Date().toLocaleString(),
             status: result.success ? 'Request accepted' : 'Failed',
             message: result.message || '',
@@ -515,6 +521,7 @@ function PowerManagement({ authToken, onLogout }) {
               action: type,
               pc_name: data.pc || pc.pc_name,
               ip_address: pc.ip_address || '',
+              place: getLocationSummary(pc),
               time: new Date().toLocaleString(),
               status: 'Request accepted',
               message: data.message || '',
@@ -625,7 +632,7 @@ function PowerManagement({ authToken, onLogout }) {
 
     const targetDescription = isBulk
       ? `You selected ${selectedPCs.length} PCs. ${onlineTargets.length} are Online and ${offlineTargets.length} are Offline or Unknown.`
-      : `You selected ${onlineTargets[0].pc_name || 'one PC'}.`
+      : `You selected ${onlineTargets[0].pc_name || 'one PC'} (${getLocationSummary(onlineTargets[0])}).`
 
     const offlineNotice = offlineTargets.length > 0
       ? `\n\n${offlineTargets.length} Offline/Unknown PCs will not receive a command.`
@@ -781,7 +788,7 @@ function PowerManagement({ authToken, onLogout }) {
                   type="search"
                   value={search}
                   onChange={event => setSearch(event.target.value)}
-                  placeholder="Search PC, IP or location..."
+                  placeholder="Search PC, IP, table or slot..."
                   aria-label="Search PCs"
                   className={`${inputClass} pl-10`}
                 />
@@ -850,7 +857,7 @@ function PowerManagement({ authToken, onLogout }) {
         {/* PC TABLE */}
 
         <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+          <table className="w-full min-w-[980px] border-collapse text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
               <tr>
                 <th scope="col" className="w-12 px-5 py-4">
@@ -882,6 +889,14 @@ function PowerManagement({ authToken, onLogout }) {
                 </th>
 
                 <th scope="col" className="px-5 py-4 font-semibold">
+                  Position (Slot)
+                </th>
+
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  OS
+                </th>
+
+                <th scope="col" className="px-5 py-4 font-semibold">
                   Status
                 </th>
               </tr>
@@ -890,7 +905,7 @@ function PowerManagement({ authToken, onLogout }) {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-12 text-center">
+                  <td colSpan={7} className="px-5 py-12 text-center">
                     <div className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
                       <RefreshCw size={18} className="animate-spin" />
                       Loading laboratory PCs...
@@ -899,7 +914,7 @@ function PowerManagement({ authToken, onLogout }) {
                 </tr>
               ) : filteredPCs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-12 text-center">
+                  <td colSpan={7} className="px-5 py-12 text-center">
                     <div
                       className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl ${brandIconBox}`}
                     >
@@ -987,10 +1002,15 @@ function PowerManagement({ authToken, onLogout }) {
                       </td>
 
                       <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                        <span className="inline-flex items-center gap-2">
-                          <MapPin size={15} className="text-violet-500" />
-                          {pc.location || 'Not assigned'}
-                        </span>
+                        <LocationLabel pc={pc} />
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <SlotBadge pc={pc} />
+                      </td>
+
+                      <td className="whitespace-nowrap px-5 py-4 text-slate-500 dark:text-slate-400">
+                        {pc.os || pc.operating_system || '—'}
                       </td>
 
                       <td className="px-5 py-4">
@@ -1034,7 +1054,7 @@ function PowerManagement({ authToken, onLogout }) {
 
               {processing && action === 'restart'
                 ? 'Processing...'
-                : 'Restart Selected'}
+                : 'Restart'}
             </button>
 
             <button
@@ -1051,7 +1071,7 @@ function PowerManagement({ authToken, onLogout }) {
 
               {processing && action === 'shutdown'
                 ? 'Processing...'
-                : 'Shutdown Selected'}
+                : 'Shutdown '}
             </button>
           </div>
         </div>
@@ -1125,6 +1145,7 @@ function PowerManagement({ authToken, onLogout }) {
 
                     <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                       {entry.ip_address || 'IP unavailable'}
+                      {entry.place ? ` · ${entry.place}` : ''}
                     </p>
 
                     {entry.message && (

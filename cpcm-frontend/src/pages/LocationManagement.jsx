@@ -1,5 +1,4 @@
-
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   MapPin,
   Monitor,
@@ -32,6 +31,11 @@ const API_URL = (
 const PC_API_URL = `${API_URL}/api/pcs`
 
 const TABLES_STORAGE_KEY = 'cpcm-lab-tables'
+
+// Old versions kept the slot positions in the browser (localStorage).
+// Slots now live in the database (pcs.position_slot). This key is only
+// read once to move the old positions into the database.
+const LEGACY_SLOTS_STORAGE_KEY = 'cpcm-lab-pc-slots'
 
 const DEFAULT_LOCATION = 'Computer Lab 01'
 const TABLE_CAPACITY = 6
@@ -143,6 +147,96 @@ function normalizePCStatus(status) {
 }
 
 // ==================================================
+// TABLE STORAGE HELPERS
+// ==================================================
+
+// Read once when the component mounts, so every effect sees the real tables.
+function readSavedTables() {
+  try {
+    const saved = localStorage.getItem(TABLES_STORAGE_KEY)
+
+    if (!saved) return DEFAULT_TABLES
+
+    const parsed = JSON.parse(saved)
+
+    const valid =
+      Array.isArray(parsed) &&
+      parsed.every(
+        (table) =>
+          table &&
+          table.id !== undefined &&
+          typeof table.name === 'string' &&
+          table.name.trim().length > 0,
+      )
+
+    return valid ? parsed : DEFAULT_TABLES
+  } catch (err) {
+    console.error('Load tables error:', err)
+    return DEFAULT_TABLES
+  }
+}
+
+// ==================================================
+// PC POSITION (SLOT) HELPERS
+// ==================================================
+
+// Old browser-only slot data (used once for the migration).
+function readLegacySlots() {
+  try {
+    const stored = localStorage.getItem(LEGACY_SLOTS_STORAGE_KEY)
+    const parsed = stored ? JSON.parse(stored) : {}
+
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function isValidSlot(value) {
+  const slot = Number(value)
+
+  return (
+    value !== null &&
+    value !== undefined &&
+    value !== '' &&
+    Number.isInteger(slot) &&
+    slot >= 1 &&
+    slot <= TABLE_CAPACITY
+  )
+}
+
+// Returns an array with one entry per table slot (1..TABLE_CAPACITY).
+// A PC goes in the slot saved in the database (pcs.position_slot).
+// PCs without a valid or unique slot fall into the first free slots.
+// `legacyMap` is only used by the one-time migration.
+function resolveSlots(assignedPCs, legacyMap = {}) {
+  const slots = Array(TABLE_CAPACITY).fill(null)
+  const unplaced = []
+
+  assignedPCs.forEach((pc) => {
+    const raw = pc.position_slot ?? legacyMap[String(pc.id)]
+
+    if (isValidSlot(raw) && !slots[Number(raw) - 1]) {
+      slots[Number(raw) - 1] = pc
+    } else {
+      unplaced.push(pc)
+    }
+  })
+
+  unplaced.forEach((pc) => {
+    const freeIndex = slots.findIndex((item) => !item)
+
+    if (freeIndex !== -1) {
+      slots[freeIndex] = pc
+    }
+  })
+
+  return slots
+}
+
+// ==================================================
 // MAIN COMPONENT
 // ==================================================
 
@@ -154,40 +248,12 @@ function LocationManagement({
 }) {
   const { showAlert, showConfirm, showPrompt } = useAlert()
 
-  const [tables, setTables] = useState(DEFAULT_TABLES)
+  const [tables, setTables] = useState(readSavedTables)
   const [search, setSearch] = useState('')
   const [selectedTable, setSelectedTable] = useState('all')
   const [saving, setSaving] = useState(false)
 
-  // ==================================================
-  // LOAD TABLES FROM LOCAL STORAGE
-  // ==================================================
-
-  useEffect(() => {
-    try {
-      const savedTables = localStorage.getItem(TABLES_STORAGE_KEY)
-
-      if (savedTables) {
-        const parsed = JSON.parse(savedTables)
-
-        const validTables =
-          Array.isArray(parsed) &&
-          parsed.every(
-            (table) =>
-              table &&
-              table.id !== undefined &&
-              typeof table.name === 'string' &&
-              table.name.trim().length > 0,
-          )
-
-        if (validTables) {
-          setTables(parsed)
-        }
-      }
-    } catch (err) {
-      console.error('Load tables error:', err)
-    }
-  }, [])
+  const migratedRef = useRef(false)
 
   // ==================================================
   // SAVE TABLE DEFINITIONS
@@ -226,10 +292,15 @@ function LocationManagement({
   }
 
   // ==================================================
-  // UPDATE PC LOCATION THROUGH BACKEND
+  // SAVE PC LOCATION + SLOT IN THE pcs TABLE (BACKEND)
+  //
+  // `slot` is always sent, so the backend never clears or
+  // changes it by accident:
+  //   number 1..6 -> saved in pcs.position_slot
+  //   null        -> slot cleared
   // ==================================================
 
-  const updatePCLocation = async (pc, newLocation) => {
+  const updatePCLocation = async (pc, newLocation, slot = null) => {
     if (!authToken) {
       throw new Error('Authentication token is missing. Please log in again.')
     }
@@ -263,6 +334,7 @@ function LocationManagement({
           pc_name: pcName,
           ip_address: ipAddress,
           location: newLocation,
+          position_slot: isValidSlot(slot) ? Number(slot) : null,
           os: operatingSystem,
         }),
       },
@@ -342,7 +414,7 @@ function LocationManagement({
   }
 
   // ==================================================
-  // TABLE DETAILS
+  // TABLE DETAILS (slot positions come from the database)
   // ==================================================
 
   const tableDetails = useMemo(() => {
@@ -368,6 +440,7 @@ function LocationManagement({
       return {
         ...table,
         assignedPCs,
+        slots: resolveSlots(assignedPCs),
         onlineCount,
         offlineCount,
         unknownCount,
@@ -378,6 +451,82 @@ function LocationManagement({
       }
     })
   }, [tables, pcs])
+
+  // PC id -> slot number (1..TABLE_CAPACITY) inside its table.
+  const pcSlotById = useMemo(() => {
+    const map = {}
+
+    tableDetails.forEach((table) => {
+      table.slots.forEach((pc, index) => {
+        if (pc) {
+          map[String(pc.id)] = index + 1
+        }
+      })
+    })
+
+    return map
+  }, [tableDetails])
+
+  // ==================================================
+  // ONE-TIME MIGRATION
+  //
+  // PCs that are assigned to a table but have no slot in the database
+  // yet (older data) get their slot saved in pcs.position_slot.
+  // Positions saved by the old localStorage version are reused.
+  // ==================================================
+
+  useEffect(() => {
+    if (migratedRef.current || !authToken || pcs.length === 0) return
+
+    migratedRef.current = true
+
+    const migrate = async () => {
+      const legacy = readLegacySlots()
+      let changed = false
+
+      for (const table of tables) {
+        const assigned = pcs.filter(
+          (pc) =>
+            String(pc.location || '').trim().toLowerCase() ===
+            table.name.trim().toLowerCase(),
+        )
+
+        if (assigned.every((pc) => isValidSlot(pc.position_slot))) continue
+
+        const layout = resolveSlots(assigned, legacy)
+
+        for (let index = 0; index < layout.length; index += 1) {
+          const pc = layout[index]
+
+          if (!pc || Number(pc.position_slot) === index + 1) continue
+
+          try {
+            await updatePCLocation(pc, pc.location, index + 1)
+            changed = true
+          } catch (err) {
+            console.error('Slot migration error:', err)
+          }
+        }
+      }
+
+      if (changed) {
+        try {
+          await onRefresh?.()
+        } catch (err) {
+          console.error('Slot migration refresh error:', err)
+        }
+      }
+
+      try {
+        localStorage.removeItem(LEGACY_SLOTS_STORAGE_KEY)
+      } catch {
+        // Nothing to clean up.
+      }
+    }
+
+    void migrate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pcs, tables, authToken])
 
   // ==================================================
   // UNASSIGNED PCs
@@ -437,6 +586,7 @@ function LocationManagement({
 
   // ==================================================
   // ASSIGN / UNASSIGN PC
+  // Location and slot are saved together in the pcs table.
   // ==================================================
 
   const handleAssignment = async (pcId, tableId) => {
@@ -483,10 +633,24 @@ function LocationManagement({
       ? targetTable.name
       : DEFAULT_LOCATION
 
+    // First free slot of the target table (null when unassigning).
+    let newSlot = null
+
+    if (targetTable) {
+      const others = getPCsForTable(targetTable).filter(
+        (item) => String(item.id) !== String(pc.id),
+      )
+
+      const freeIndex = resolveSlots(others).findIndex((item) => !item)
+
+      newSlot = freeIndex === -1 ? null : freeIndex + 1
+    }
+
     try {
       setSaving(true)
 
-      await updatePCLocation(pc, newLocation)
+      await updatePCLocation(pc, newLocation, newSlot)
+
       await refreshPCData()
 
       if (currentTable) {
@@ -507,11 +671,11 @@ function LocationManagement({
           pc_id: pc.id,
           pc_name: pc.pc_name,
           ip_address: pc.ip_address,
-          description: `${pc.pc_name} assigned to ${targetTable.name}.`,
+          description: `${pc.pc_name} assigned to ${targetTable.name}, slot ${newSlot}.`,
         })
 
         showAlert(
-          `${pc.pc_name} assigned to ${targetTable.name} successfully.`,
+          `${pc.pc_name} assigned to ${targetTable.name} (slot ${newSlot}) successfully.`,
           'success',
         )
       } else {
@@ -520,6 +684,83 @@ function LocationManagement({
     } catch (err) {
       console.error('PC assignment error:', err)
       showAlert(err.message || 'Unable to update PC assignment.', 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // ==================================================
+  // CHANGE PC POSITION (SLOT) INSIDE ITS TABLE
+  // If the chosen slot is taken, the two PCs swap places.
+  // Both changes are saved in the pcs table.
+  // ==================================================
+
+  const handleSlotChange = async (pc, value) => {
+    const slot = Number(value)
+    const table = getTableForPC(pc)
+
+    if (!table || !isValidSlot(slot)) {
+      return
+    }
+
+    const layout = resolveSlots(getPCsForTable(table))
+
+    const currentIndex = layout.findIndex(
+      (item) => item && String(item.id) === String(pc.id),
+    )
+
+    if (currentIndex === slot - 1) return
+
+    const occupant = layout[slot - 1]
+    const oldSlot = currentIndex === -1 ? null : currentIndex + 1
+
+    try {
+      setSaving(true)
+
+      await updatePCLocation(pc, pc.location, slot)
+
+      if (occupant) {
+        try {
+          await updatePCLocation(occupant, occupant.location, oldSlot)
+        } catch (swapError) {
+          // Put the first PC back so two PCs never share one slot.
+          try {
+            await updatePCLocation(pc, pc.location, oldSlot)
+          } catch (rollbackError) {
+            console.error('Slot swap rollback error:', rollbackError)
+          }
+
+          throw swapError
+        }
+      }
+
+      await refreshPCData()
+
+      await recordActivity({
+        action_type: 'PC Position Changed',
+        pc_id: pc.id,
+        pc_name: pc.pc_name,
+        ip_address: pc.ip_address,
+        description: occupant
+          ? `${pc.pc_name} moved to slot ${slot} of ${table.name}; swapped with ${occupant.pc_name}.`
+          : `${pc.pc_name} moved to slot ${slot} of ${table.name}.`,
+      })
+
+      showAlert(
+        occupant
+          ? `${pc.pc_name} is now in slot ${slot} (swapped with ${occupant.pc_name}).`
+          : `${pc.pc_name} is now in slot ${slot} of ${table.name}.`,
+        'success',
+      )
+    } catch (err) {
+      console.error('Slot change error:', err)
+      showAlert(err.message || 'Unable to change PC position.', 'error')
+
+      try {
+        await onRefresh?.()
+      } catch {
+        // The list refreshes again automatically.
+      }
     } finally {
       setSaving(false)
     }
@@ -554,6 +795,9 @@ function LocationManagement({
 
   // ==================================================
   // RENAME TABLE
+  // The location changes for every PC, so each PC's slot is
+  // sent again (the backend clears the slot on a location change
+  // when it is not sent).
   // ==================================================
 
   const handleRenameTable = async (table) => {
@@ -605,7 +849,7 @@ function LocationManagement({
       setSaving(true)
 
       for (const pc of assignedPCs) {
-        await updatePCLocation(pc, name)
+        await updatePCLocation(pc, name, pcSlotById[String(pc.id)])
         updatedPCs.push(pc)
       }
 
@@ -639,7 +883,7 @@ function LocationManagement({
       // Try to restore PCs already updated if rename fails.
       for (const pc of updatedPCs) {
         try {
-          await updatePCLocation(pc, table.name)
+          await updatePCLocation(pc, table.name, pcSlotById[String(pc.id)])
         } catch (rollbackError) {
           console.error('Rename rollback error:', rollbackError)
         }
@@ -659,6 +903,7 @@ function LocationManagement({
 
   // ==================================================
   // DELETE TABLE
+  // PCs move to the default location and their slot is cleared.
   // ==================================================
 
   const handleDeleteTable = async (table) => {
@@ -680,7 +925,7 @@ function LocationManagement({
       setSaving(true)
 
       for (const pc of assignedPCs) {
-        await updatePCLocation(pc, DEFAULT_LOCATION)
+        await updatePCLocation(pc, DEFAULT_LOCATION, null)
         updatedPCs.push(pc)
       }
 
@@ -721,10 +966,10 @@ function LocationManagement({
     } catch (err) {
       console.error('Delete table error:', err)
 
-      // Restore PCs if deletion fails partway through.
+      // Restore PCs (location and slot) if deletion fails partway through.
       for (const pc of updatedPCs) {
         try {
-          await updatePCLocation(pc, table.name)
+          await updatePCLocation(pc, table.name, pcSlotById[String(pc.id)])
         } catch (rollbackError) {
           console.error('Delete rollback error:', rollbackError)
         }
@@ -907,7 +1152,8 @@ function LocationManagement({
               </h3>
 
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Select a table to view and manage its computers.
+                Each PC is shown in the slot saved in the database. Change a
+                slot from the Position column below.
               </p>
             </div>
 
@@ -1009,53 +1255,55 @@ function LocationManagement({
                         title={`View ${table.name} PCs`}
                       >
                         <div className="grid grid-cols-3 gap-2">
-                          {Array.from(
-                            { length: TABLE_CAPACITY },
-                            (_, index) => {
-                              const pc = table.assignedPCs[index]
-                              const status = pc
-                                ? normalizePCStatus(pc.status)
-                                : null
+                          {table.slots.map((pc, index) => {
+                            const status = pc
+                              ? normalizePCStatus(pc.status)
+                              : null
 
-                              const slotStyle = !pc
-                                ? 'border-dashed border-slate-200 bg-slate-50 text-slate-300 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-600'
-                                : status === 'online'
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
-                                  : status === 'offline'
-                                    ? 'border-rose-200 bg-rose-50 text-rose-500 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
-                                    : 'border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400'
+                            const slotStyle = !pc
+                              ? 'border-dashed border-slate-200 bg-slate-50 text-slate-300 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-600'
+                              : status === 'online'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
+                                : status === 'offline'
+                                  ? 'border-rose-200 bg-rose-50 text-rose-500 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
+                                  : 'border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400'
 
-                              return (
-                                <div
-                                  key={index}
-                                  className={`flex flex-col items-center justify-center rounded-lg border py-3 ${slotStyle}`}
-                                  title={
-                                    pc
-                                      ? `${pc.pc_name || `PC ${index + 1}`} - ${status}`
-                                      : 'Empty slot'
-                                  }
-                                >
-                                  {pc ? (
-                                    <>
-                                      <MonitorCheck size={20} />
+                            return (
+                              <div
+                                key={index}
+                                className={`flex min-w-0 flex-col items-center justify-center rounded-lg border px-1 py-3 ${slotStyle}`}
+                                title={
+                                  pc
+                                    ? `Slot ${index + 1}: ${pc.pc_name || `PC ${pc.id}`} - ${status}`
+                                    : `Slot ${index + 1}: Empty`
+                                }
+                              >
+                                {pc ? (
+                                  <>
+                                    <MonitorCheck size={20} />
 
-                                      <span className="mt-1 text-[10px] font-bold">
-                                        PC {index + 1}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Plus size={18} />
+                                    <span className="mt-1 text-[10px] font-bold">
+                                      Slot {index + 1}
+                                    </span>
 
-                                      <span className="mt-1 text-[10px]">
-                                        Empty
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              )
-                            },
-                          )}
+                                    <span className="w-full truncate text-center text-[9px] font-medium opacity-80">
+                                      {pc.pc_name || `PC ${pc.id}`}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus size={18} />
+
+                                    <span className="mt-1 text-[10px]">
+                                      Slot {index + 1}
+                                    </span>
+
+                                    <span className="text-[9px]">Empty</span>
+                                  </>
+                                )}
+                              </div>
+                            )
+                          })}
                         </div>
                       </button>
 
@@ -1169,7 +1417,8 @@ function LocationManagement({
               </h2>
 
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Assign registered laboratory computers to tables.
+                Assign computers to tables and choose the slot each one
+                sits in.
               </p>
             </div>
           </div>
@@ -1228,13 +1477,14 @@ function LocationManagement({
         {/* PC TABLE */}
 
         <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[700px] border-collapse text-left text-sm">
+          <table className="w-full min-w-[820px] border-collapse text-left text-sm">
             <thead className={theadClass}>
               <tr>
                 <th scope="col" className={thClass}>Computer</th>
                 <th scope="col" className={thClass}>IP Address</th>
                 <th scope="col" className={thClass}>Status</th>
                 <th scope="col" className={thClass}>Assigned Table</th>
+                <th scope="col" className={thClass}>Position (Slot)</th>
               </tr>
             </thead>
 
@@ -1242,6 +1492,15 @@ function LocationManagement({
               {filteredPCs.map((pc) => {
                 const status = normalizePCStatus(pc.status)
                 const assignedTable = getTableForPC(pc)
+
+                const tableDetail = assignedTable
+                  ? tableDetails.find(
+                      (item) =>
+                        String(item.id) === String(assignedTable.id),
+                    )
+                  : null
+
+                const currentSlot = pcSlotById[String(pc.id)] || ''
 
                 return (
                   <tr
@@ -1314,13 +1573,61 @@ function LocationManagement({
                         />
                       </div>
                     </td>
+
+                    <td className="px-5 py-4">
+                      {assignedTable && tableDetail ? (
+                        <div className="relative max-w-56">
+                          <select
+                            value={currentSlot}
+                            disabled={saving}
+                            onChange={(e) =>
+                              handleSlotChange(pc, e.target.value)
+                            }
+                            aria-label={`Choose the slot of ${pc.pc_name || `PC ${pc.id}`} in ${assignedTable.name}`}
+                            className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
+                          >
+                            {Array.from(
+                              { length: TABLE_CAPACITY },
+                              (_, index) => {
+                                const slotNumber = index + 1
+                                const occupant = tableDetail.slots[index]
+
+                                const takenByOther =
+                                  occupant &&
+                                  String(occupant.id) !== String(pc.id)
+
+                                return (
+                                  <option
+                                    key={slotNumber}
+                                    value={slotNumber}
+                                  >
+                                    {takenByOther
+                                      ? `Slot ${slotNumber} - swap with ${occupant.pc_name || `PC ${occupant.id}`}`
+                                      : `Slot ${slotNumber}`}
+                                  </option>
+                                )
+                              },
+                            )}
+                          </select>
+
+                          <ChevronDown
+                            size={15}
+                            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400 dark:text-slate-500">
+                          Assign a table first
+                        </span>
+                      )}
+                    </td>
                   </tr>
                 )
               })}
 
               {filteredPCs.length === 0 && (
                 <tr>
-                  <td colSpan={4}>
+                  <td colSpan={5}>
                     <EmptyState
                       icon={Monitor}
                       title={

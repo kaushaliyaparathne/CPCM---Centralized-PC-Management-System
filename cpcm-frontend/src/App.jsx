@@ -1,5 +1,4 @@
-
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AlertProvider } from './context/AlertContext'
 
@@ -15,6 +14,7 @@ import SoftwareDeployment from './pages/SoftwareDeployment'
 import FileDistribution from './pages/FileDistribution'
 import LocationManagement from './pages/LocationManagement'
 import ActivityLogs from './pages/ActivityLogs'
+import Notifications from './pages/Notifications'
 import SettingsPage from './pages/SettingsPage'
 
 // ==================================================
@@ -26,6 +26,52 @@ const API_URL = (
 ).replace(/\/+$/, '')
 
 const PC_API_URL = `${API_URL}/api/pcs`
+
+const SETTINGS_KEY = 'cpcm-system-settings'
+
+// ==================================================
+// AUTO REFRESH SETTINGS
+// ==================================================
+
+function getAutoRefreshSettings() {
+  const defaults = {
+    autoRefresh: true,
+    refreshInterval: 30,
+  }
+
+  try {
+    const saved = localStorage.getItem(SETTINGS_KEY)
+
+    if (!saved) return defaults
+
+    const settings = JSON.parse(saved)
+
+    const autoRefresh =
+      settings.autoRefresh === undefined
+        ? defaults.autoRefresh
+        : settings.autoRefresh === true ||
+          settings.autoRefresh === 'true'
+
+    const rawInterval =
+      settings.refreshInterval ??
+      settings.refreshIntervalSeconds ??
+      settings.autoRefreshInterval ??
+      defaults.refreshInterval
+
+    const parsedInterval = Number(rawInterval)
+
+    return {
+      autoRefresh,
+      refreshInterval:
+        Number.isFinite(parsedInterval) && parsedInterval >= 5
+          ? parsedInterval
+          : defaults.refreshInterval,
+    }
+  } catch (error) {
+    console.error('Unable to read CPCM refresh settings:', error)
+    return defaults
+  }
+}
 
 // ==================================================
 // PAGE TITLES
@@ -39,6 +85,7 @@ const pageTitles = {
   files: 'File Distribution',
   locations: 'Table Management',
   logs: 'Activity Logs',
+  notifications: 'Notifications',
   settings: 'Settings',
 }
 
@@ -54,6 +101,7 @@ const mobileMenuItems = [
   { id: 'files', icon: '▤', label: 'Files' },
   { id: 'locations', icon: '⌖', label: 'Tables' },
   { id: 'logs', icon: '☷', label: 'Activity Logs' },
+  { id: 'notifications', icon: '🔔', label: 'Notifications' },
   { id: 'settings', icon: '⚙', label: 'Settings' },
 ]
 
@@ -105,6 +153,13 @@ function AppContent() {
   const [activePage, setActivePage] = useState('dashboard')
 
   // ==================================================
+  // REFRESH CONTROL
+  // ==================================================
+
+  const refreshInProgress = useRef(false)
+  const lastRefreshTime = useRef(Date.now())
+
+  // ==================================================
   // LOGIN
   // ==================================================
 
@@ -112,11 +167,12 @@ function AppContent() {
     const token = String(user?.token || '').trim()
 
     if (!token) {
-      console.error(
-        'Login failed: authentication token is missing.'
-      )
+      console.error('Login failed: authentication token is missing.')
       return
     }
+
+    refreshInProgress.current = false
+    lastRefreshTime.current = Date.now()
 
     setAuthToken(token)
     setPcs([])
@@ -132,6 +188,8 @@ function AppContent() {
   // ==================================================
 
   const handleLogout = useCallback(() => {
+    refreshInProgress.current = false
+
     setIsAuthenticated(false)
     setAuthToken('')
     setPcs([])
@@ -150,6 +208,14 @@ function AppContent() {
       return false
     }
 
+    // Prevent duplicate requests.
+    if (refreshInProgress.current) {
+      return false
+    }
+
+    refreshInProgress.current = true
+    lastRefreshTime.current = Date.now()
+
     setRefreshing(true)
     setRefreshError('')
 
@@ -163,14 +229,10 @@ function AppContent() {
         cache: 'no-store',
       })
 
-      // JWT EXPIRED OR INVALID
-
       if (response.status === 401) {
         handleLogout()
         return false
       }
-
-      // ADMIN PERMISSION REQUIRED
 
       if (response.status === 403) {
         throw new Error(
@@ -178,15 +240,11 @@ function AppContent() {
         )
       }
 
-      // OTHER HTTP ERRORS
-
       if (!response.ok) {
         throw new Error(
           `Failed to load PCs. HTTP status: ${response.status}`
         )
       }
-
-      // READ BACKEND RESPONSE
 
       const data = await response.json()
 
@@ -211,18 +269,61 @@ function AppContent() {
 
       return false
     } finally {
+      refreshInProgress.current = false
+      lastRefreshTime.current = Date.now()
+
       setLoading(false)
       setRefreshing(false)
     }
   }, [authToken, isAuthenticated, handleLogout])
 
   // ==================================================
-  // LOAD PC DATA AFTER LOGIN
+  // INITIAL PC LOAD AFTER LOGIN
   // ==================================================
 
   useEffect(() => {
     if (isAuthenticated && authToken) {
       loadPCs()
+    }
+  }, [isAuthenticated, authToken, loadPCs])
+
+  // ==================================================
+  // AUTOMATIC DATA REFRESH
+  // ==================================================
+
+  useEffect(() => {
+    if (!isAuthenticated || !authToken) {
+      return undefined
+    }
+
+    const autoRefreshTimer = setInterval(() => {
+      const settings = getAutoRefreshSettings()
+
+      if (!settings.autoRefresh) {
+        lastRefreshTime.current = Date.now()
+        return
+      }
+
+      const intervalMilliseconds =
+        settings.refreshInterval * 1000
+
+      const elapsed =
+        Date.now() - lastRefreshTime.current
+
+      if (
+        elapsed >= intervalMilliseconds &&
+        !refreshInProgress.current
+      ) {
+        console.log(
+          `CPCM Auto Refresh: refreshing PC data every ${settings.refreshInterval} seconds.`
+        )
+
+        loadPCs()
+      }
+    }, 1000)
+
+    return () => {
+      clearInterval(autoRefreshTimer)
     }
   }, [isAuthenticated, authToken, loadPCs])
 
@@ -261,6 +362,10 @@ function AppContent() {
 
   const handleViewPCs = useCallback(() => {
     handleNavigate('management')
+  }, [handleNavigate])
+
+  const handleViewNotifications = useCallback(() => {
+    handleNavigate('notifications')
   }, [handleNavigate])
 
   // ==================================================
@@ -332,6 +437,14 @@ function AppContent() {
           />
         )
 
+      case 'notifications':
+        return (
+          <Notifications
+            authToken={authToken}
+            onLogout={handleLogout}
+          />
+        )
+
       case 'settings':
         return (
           <SettingsPage
@@ -350,6 +463,7 @@ function AppContent() {
             offlineCount={offlineCount}
             locationCount={locationCount}
             onViewPCs={handleViewPCs}
+            authToken={authToken}
           />
         )
     }
@@ -389,6 +503,9 @@ function AppContent() {
           title={pageTitles[activePage] || 'Dashboard'}
           onLogout={handleLogout}
           onRefresh={loadPCs}
+          adminName="Administrator"
+          authToken={authToken}
+          onViewNotifications={handleViewNotifications}
         />
 
         {/* PAGE CONTENT */}
@@ -403,7 +520,6 @@ function AppContent() {
               role="status"
             >
               <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
-
               Loading PC details...
             </div>
           )}

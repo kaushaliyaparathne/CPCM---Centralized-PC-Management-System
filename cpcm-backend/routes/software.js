@@ -3,7 +3,7 @@ const router = express.Router();
 
 const db = require('../config/db');
 const authenticateToken = require('../middleware/auth');
-
+const { safeCreateNotification } = require('../utils/notificationService');
 const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
@@ -278,6 +278,65 @@ function resolveSilentArgs(extension, silentArgs) {
   }
 
   return extension === '.msi' ? '/qn /norestart' : '';
+}
+
+// ==================================================
+// SOFTWARE DEPLOYMENT NOTIFICATION
+// ==================================================
+
+async function saveSoftwareNotification({
+  pc,
+  software,
+  outcome,   // 'installed' | 'copied' | 'install_failed' | 'failed' | 'offline'
+  message = ''
+}) {
+  const name = `${software.software_name} ${software.version}`.trim();
+
+  let title;
+  let type;
+  let text;
+
+  switch (outcome) {
+    case 'installed':
+      title = 'Software Installed Successfully';
+      type = 'success';
+      text = `${name} was successfully installed on ${pc.pc_name}. ${message}`;
+      break;
+
+    case 'copied':
+      title = 'Software Installer Delivered';
+      type = 'success';
+      text = `Installer for ${name} was successfully copied to ${pc.pc_name}. ${message}`;
+      break;
+
+    case 'install_failed':
+      title = 'Software Installation Not Verified';
+      type = 'warning';
+      text = `Installer for ${name} was copied to ${pc.pc_name}, but installation could not be verified. ${message}`;
+      break;
+
+    case 'offline':
+      title = 'Software Installation Failed';
+      type = 'error';
+      text = `Could not deploy ${name} to ${pc.pc_name}. The PC is offline.`;
+      break;
+
+    default:
+      title = 'Software Installation Failed';
+      type = 'error';
+      text = `Failed to deploy ${name} to ${pc.pc_name}. ${message}`;
+  }
+
+  await safeCreateNotification({
+    title,
+    message: text.trim(),
+    type,
+    category: 'Software Deployment',
+    pc_id: pc.id,
+    pc_name: pc.pc_name,
+    ip_address: pc.ip_address || null,
+    location: pc.location || null
+  });
 }
 
 // ==================================================
@@ -1328,14 +1387,23 @@ async function deployToPC(
     await onCopied(copiedMessage);
 
     // Step 3 (optional): silent install. Never turns Success into Failed.
+    // installStatus tells the notification code what really happened:
+    //   'copied'         -> installer copied only
+    //   'installed'      -> installed and verified
+    //   'install_failed' -> copied, but install not verified
 
     if (!AUTO_INSTALL_MSI) {
-      return { success: true, message: copiedMessage };
+      return {
+        success: true,
+        installStatus: 'copied',
+        message: copiedMessage,
+      };
     }
 
     if (!['.msi', '.exe'].includes(extension)) {
       return {
         success: true,
+        installStatus: 'copied',
         message: `${copiedMessage} Auto-install skipped (unsupported file type).`,
       };
     }
@@ -1354,11 +1422,13 @@ async function deployToPC(
 
       return {
         success: true,
+        installStatus: 'installed',
         message: `${copiedMessage} ${result.message}`.slice(0, 1000),
       };
     } catch (error) {
       return {
         success: true,
+        installStatus: 'install_failed',
         message:
           `${copiedMessage} Install not verified: ${getErrorMessage(error)}`
             .slice(0, 1000),
@@ -1465,6 +1535,14 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
 
         console.log(`[Deploy] SUCCESS: ${pc.pc_name}`);
 
+        // SUCCESS NOTIFICATION (installed / copied / not verified)
+        await saveSoftwareNotification({
+          pc,
+          software,
+          outcome: result.installStatus || 'copied',
+          message: result.message
+        });
+
       } catch (error) {
         const message = getPCDeploymentError(error, pc.pc_name);
 
@@ -1487,6 +1565,13 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
                 targetId
               ]
             );
+
+            await saveSoftwareNotification({
+              pc,
+              software,
+              outcome: 'install_failed',
+              message
+            });
           } else {
             await db.query(
               `UPDATE software_install_targets
@@ -1496,6 +1581,14 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
                WHERE id = ?`,
               [message.slice(0, 1000), targetId]
             );
+
+            // FAILURE NOTIFICATION
+            await saveSoftwareNotification({
+              pc,
+              software,
+              outcome: 'failed',
+              message
+            });
           }
         } catch (updateError) {
           console.error(
@@ -1526,6 +1619,17 @@ async function runDeployment({ requestId, pcs, software, targetIds }) {
           requestId
         ]
       );
+
+      // Only reached when the MeshCentral session could not be created,
+      // so every online PC is still waiting. Notify each one.
+      for (const pc of pcs) {
+        await saveSoftwareNotification({
+          pc,
+          software,
+          outcome: 'failed',
+          message: `Deployment could not continue: ${message}`
+        });
+      }
     } catch (updateError) {
       console.error(
         '[Deploy] Failed to update pending targets:',
@@ -2435,20 +2539,23 @@ router.post(
         });
       }
 
-      // 2. Get selected PCs.
+      // 2. Get selected PCs (ip_address + location are needed
+      //    for the notification details).
 
       const placeholders = pcIds.map(() => '?').join(', ');
 
       const [pcs] = await connection.query(
-        `SELECT
-           id,
-           pc_name,
-           meshcentral_node_id,
-           status
-         FROM pcs
-         WHERE id IN (${placeholders})`,
-        pcIds
-      );
+  `SELECT
+     id,
+     pc_name,
+     ip_address,
+     assigned_table AS location,
+     meshcentral_node_id,
+     status
+   FROM pcs
+   WHERE id IN (${placeholders})`,
+  pcIds
+);
 
       if (pcs.length !== pcIds.length) {
         await connection.rollback();
@@ -2567,6 +2674,15 @@ router.post(
 
         offline_pcs: offlinePCs.map((pc) => pc.pc_name)
       });
+
+      // Notifications for offline PCs (already marked Failed).
+      for (const pc of offlinePCs) {
+        saveSoftwareNotification({
+          pc,
+          software,
+          outcome: 'offline'
+        }).catch(() => {});
+      }
 
       // 8. Deploy only to online PCs.
       // Never create a MeshCentral session for an all-offline request.

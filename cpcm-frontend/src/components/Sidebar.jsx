@@ -1,5 +1,6 @@
 
 import { useEffect, useState } from 'react'
+
 import {
   LayoutDashboard,
   Monitor,
@@ -13,10 +14,12 @@ import {
   MapPin,
   ClipboardList,
   Settings,
+  Bell,
 } from 'lucide-react'
 
-const API_URL =
+const API_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:5000'
+).replace(/\/+$/, '')
 
 const menuItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -24,7 +27,8 @@ const menuItems = [
   { id: 'shutdown', label: 'Power Management', icon: Power },
   { id: 'software', label: 'Software Deployment', icon: PackageCheck },
   { id: 'files', label: 'File Distribution', icon: Files },
-  { id: 'locations', label: 'Location Management', icon: MapPin },
+  { id: 'locations', label: 'Table Management', icon: MapPin },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'logs', label: 'Activity Logs', icon: ClipboardList },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
@@ -32,6 +36,10 @@ const menuItems = [
 function Sidebar({ activePage = 'dashboard', onNavigate }) {
   const [serverStatus, setServerStatus] = useState('checking')
   const [lastChecked, setLastChecked] = useState(null)
+
+  // ==================================================
+  // CHECK BACKEND SERVER STATUS
+  // ==================================================
 
   useEffect(() => {
     let isMounted = true
@@ -64,6 +72,7 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
     }
 
     checkServer()
+
     const interval = setInterval(checkServer, 15000)
 
     return () => {
@@ -72,6 +81,10 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
       controller?.abort()
     }
   }, [])
+
+  // ==================================================
+  // SERVER STATUS CONFIGURATION
+  // ==================================================
 
   const statusConfig = {
     checking: {
@@ -93,6 +106,10 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
   const currentStatus = statusConfig[serverStatus]
 
+  // ==================================================
+  // MANUAL SERVER CHECK
+  // ==================================================
+
   const handleCheckServer = async () => {
     setServerStatus('checking')
 
@@ -113,11 +130,18 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
     }
   }
 
+  // ==================================================
+  // SIDEBAR UI
+  // ==================================================
+
   return (
     <aside className="flex h-full min-h-0 w-full flex-col overflow-hidden border-r border-cyan-300/15 bg-gradient-to-b from-slate-950 via-blue-950 to-indigo-950 text-white">
+
       {/* Branding */}
       <div className="relative flex shrink-0 flex-col items-center overflow-hidden border-b border-white/10 px-5 pb-6 pt-7 text-center">
+
         <div className="pointer-events-none absolute -left-12 top-0 h-32 w-32 rounded-full bg-cyan-500/15 blur-3xl" />
+
         <div className="pointer-events-none absolute -right-12 bottom-0 h-32 w-32 rounded-full bg-fuchsia-500/15 blur-3xl" />
 
         <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border border-cyan-200/50 bg-white p-2 shadow-xl shadow-cyan-950/30 ring-4 ring-cyan-300/10">
@@ -152,6 +176,7 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
         <div className="relative mt-4 flex items-center gap-2 rounded-full border border-cyan-300/20 bg-white/[0.06] px-3 py-1.5">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+
           <span className="text-[10px] font-medium tracking-wide text-cyan-100">
             LAB MANAGEMENT PORTAL
           </span>
@@ -160,6 +185,7 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
       {/* Navigation */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-color:#334155_transparent] [scrollbar-width:thin]">
+
         <div className="shrink-0 px-5 pb-2 pt-6">
           <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-100/45">
             Main Menu
@@ -218,8 +244,11 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
       {/* Backend Status */}
       <div className="shrink-0 border-t border-cyan-300/15 bg-slate-950/35 p-4">
+
         <div className="rounded-xl border border-white/10 bg-white/[0.045] p-3.5 shadow-lg shadow-black/10 backdrop-blur-xl">
+
           <div className="flex items-center gap-2.5">
+
             <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-blue-300/10 bg-gradient-to-br from-cyan-400/15 to-blue-500/15">
               <Server size={17} className="text-cyan-300" />
             </div>
@@ -250,6 +279,7 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
           </div>
 
           <div className="mt-2 flex items-center justify-between gap-2">
+
             <p className="text-[10px] leading-4 text-slate-400">
               {lastChecked
                 ? `Checked ${lastChecked.toLocaleTimeString()}`

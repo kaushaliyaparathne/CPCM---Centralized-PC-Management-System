@@ -1,4 +1,3 @@
-
 import {
   useCallback,
   useEffect,
@@ -38,17 +37,40 @@ import {
 } from 'lucide-react'
 
 import { useAlert } from '../context/AlertContext'
+import {
+  LocationLabel,
+  SlotBadge,
+  comparePCsByLocation,
+  getLocationSummary,
+  getPCSearchText,
+} from './PCLocationInfo'
 
 // ==================================================
 // CONFIGURATION
 // ==================================================
 
-const FILE_API_URL = 'http://localhost:5000/api/file-distribution'
+const API_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:5000'
+).replace(/\/+$/, '')
+
+const FILE_API_URL = `${API_URL}/api/file-distribution`
 const MAX_FILE_SIZE = 100 * 1024 * 1024
 const MAIN_RECEIVED_FOLDER = 'C:\\CPCM\\CPCM-Received'
 const RECEIVED_HISTORY_KEY = 'cpcm-received-file-history'
 
 const EMPTY_LIST = []
+
+const DEFAULT_HISTORY_FILTERS = {
+  search: '',
+  status: 'all',
+}
+
+const STATUS_FILTER_OPTIONS = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'pending', label: 'Pending' },
+  { value: 'failed', label: 'Failed' },
+]
 
 const BLOCKED_EXTENSIONS = new Set([
   'msi', 'exe', 'msix', 'appx', 'appxbundle',
@@ -63,6 +85,12 @@ const BLOCKED_FILE_MESSAGE =
 
 const SESSION_EXPIRED_MESSAGE =
   'Session expired. Please log out and log in again.'
+
+const PC_STATUS_ORDER = {
+  online: 0,
+  unknown: 1,
+  offline: 2,
+}
 
 // ==================================================
 // DESIGN
@@ -261,6 +289,37 @@ function getPCStatusDot(status) {
   return 'bg-amber-500'
 }
 
+// Operating system text of a PC (API field names may vary).
+function getPCOS(pc) {
+  const keys = [
+    'os',
+    'operating_system',
+    'os_name',
+    'os_version',
+    'os_info',
+  ]
+
+  for (const key of keys) {
+    const value = pc?.[key]
+
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return String(value)
+    }
+  }
+
+  return ''
+}
+
+// Online first, then by table, slot and name.
+function comparePCsForTransfer(a, b) {
+  const statusA = PC_STATUS_ORDER[getPCStatus(a.status)]
+  const statusB = PC_STATUS_ORDER[getPCStatus(b.status)]
+
+  if (statusA !== statusB) return statusA - statusB
+
+  return comparePCsByLocation(a, b)
+}
+
 function readReceivedHistory() {
   try {
     const stored = localStorage.getItem(RECEIVED_HISTORY_KEY)
@@ -294,6 +353,31 @@ function isRemoteDirectory(file) {
   )
 }
 
+// Read the target PC id from a transfer record (API field names may vary).
+function getTransferPCId(item) {
+  const value =
+    item.pc_id ??
+    item.target_pc_id ??
+    item.pcId ??
+    item.targetPcId ??
+    null
+
+  return value == null ? null : String(value)
+}
+
+function getStatusGroup(status) {
+  const value = String(status || 'pending').toLowerCase()
+
+  if (['completed', 'success'].includes(value)) return 'completed'
+  if (['failed', 'error'].includes(value)) return 'failed'
+
+  return 'pending'
+}
+
+function areFiltersActive(filters) {
+  return Boolean(filters.search.trim() || filters.status !== 'all')
+}
+
 // ==================================================
 // MAIN COMPONENT
 // ==================================================
@@ -305,6 +389,14 @@ function FileDistribution({
 }) {
   const { showAlert, showConfirm } = useAlert()
 
+  // Keep the latest showAlert in a ref so data loaders do not
+  // re-run (and re-fetch) every time the alert context changes.
+  const showAlertRef = useRef(showAlert)
+
+  useEffect(() => {
+    showAlertRef.current = showAlert
+  }, [showAlert])
+
   const [activeTab, setActiveTab] = useState('shared')
 
   // Shared files
@@ -315,6 +407,7 @@ function FileDistribution({
   const [sending, setSending] = useState(false)
   const [refreshingTransfers, setRefreshingTransfers] = useState(false)
   const [deletingId, setDeletingId] = useState(null)
+  const [historyFilters, setHistoryFilters] = useState(DEFAULT_HISTORY_FILTERS)
 
   const fileInputRef = useRef(null)
   const historyRequestRef = useRef(0)
@@ -323,6 +416,8 @@ function FileDistribution({
   const [remotePCId, setRemotePCId] = useState('')
   const [remoteFiles, setRemoteFiles] = useState([])
   const [remoteSearch, setRemoteSearch] = useState('')
+  const [sourceSearch, setSourceSearch] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('all')
   const [selectedRemoteFiles, setSelectedRemoteFiles] = useState([])
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [receivingFiles, setReceivingFiles] = useState(false)
@@ -346,66 +441,68 @@ function FileDistribution({
     : null
 
   // ==================================================
-  // PC LISTS - ONLINE FIRST
+  // PC LISTS - ONLINE FIRST, THEN TABLE AND SLOT
   // ==================================================
 
-  const receivedPCs = useMemo(() => {
-    return [...pcs].sort((a, b) => {
-      const order = {
-        online: 0,
-        unknown: 1,
-        offline: 2,
-      }
+  const receivedPCs = useMemo(
+    () => [...pcs].sort(comparePCsForTransfer),
+    [pcs],
+  )
 
-      const statusA = getPCStatus(a.status)
-      const statusB = getPCStatus(b.status)
+  const sourceCounts = useMemo(
+    () => ({
+      all: pcs.length,
+      online: pcs.filter((pc) => getPCStatus(pc.status) === 'online').length,
+      offline: pcs.filter((pc) => getPCStatus(pc.status) === 'offline').length,
+    }),
+    [pcs],
+  )
 
-      if (order[statusA] !== order[statusB]) {
-        return order[statusA] - order[statusB]
-      }
+  const sourcePCs = useMemo(() => {
+    const term = sourceSearch.trim().toLowerCase()
 
-      return String(a.pc_name || '').localeCompare(
-        String(b.pc_name || ''),
+    return receivedPCs.filter((pc) => {
+      const status = getPCStatus(pc.status)
+
+      if (sourceFilter === 'online' && status !== 'online') return false
+      if (sourceFilter === 'offline' && status !== 'offline') return false
+
+      if (!term) return true
+
+      return (
+        getPCSearchText(pc).includes(term) ||
+        getPCOS(pc).toLowerCase().includes(term)
       )
     })
-  }, [pcs])
+  }, [receivedPCs, sourceSearch, sourceFilter])
 
   const filteredPCs = useMemo(() => {
     const term = search.trim().toLowerCase()
 
     return [...pcs]
       .filter((pc) => {
-        const details = [
-          pc.pc_name,
-          pc.ip_address,
-          pc.location,
-          pc.department,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
+        if (!term) return true
 
-        return details.includes(term)
-      })
-      .sort((a, b) => {
-        const order = {
-          online: 0,
-          unknown: 1,
-          offline: 2,
-        }
-
-        const statusA = getPCStatus(a.status)
-        const statusB = getPCStatus(b.status)
-
-        if (order[statusA] !== order[statusB]) {
-          return order[statusA] - order[statusB]
-        }
-
-        return String(a.pc_name || '').localeCompare(
-          String(b.pc_name || ''),
+        return (
+          getPCSearchText(pc).includes(term) ||
+          getPCOS(pc).toLowerCase().includes(term)
         )
       })
+      .sort(comparePCsForTransfer)
   }, [pcs, search])
+
+  // Remove selected PCs that no longer exist in the PC list.
+  useEffect(() => {
+    if (pcs.length === 0) return
+
+    const availableIds = new Set(pcs.map((pc) => String(pc.id)))
+
+    setSelectedPCs((current) => {
+      const next = current.filter((id) => availableIds.has(String(id)))
+
+      return next.length === current.length ? current : next
+    })
+  }, [pcs])
 
   // ==================================================
   // SELECTED PC KEY
@@ -421,12 +518,20 @@ function FileDistribution({
 
   // ==================================================
   // LOAD TRANSFER HISTORY
+  //
+  // - No PC selected  -> ALL shared file history
+  // - PC(s) selected  -> history of the selected PC(s) only
+  // - PC(s) deselected -> ALL history again
+  //
+  // This only READS history. Nothing is deleted from
+  // the database here; records are removed only when
+  // the user clicks the Delete button.
   // ==================================================
 
   const loadTransfers = useCallback(async () => {
     const requestId = ++historyRequestRef.current
 
-    if (!authToken || !selectedPCKey) {
+    if (!authToken) {
       setTransfers([])
       setRefreshingTransfers(false)
       return
@@ -437,10 +542,15 @@ function FileDistribution({
 
     try {
       const query = new URLSearchParams()
-      query.set('pcIds', selectedPCKey)
+
+      if (selectedPCKey) {
+        query.set('pcIds', selectedPCKey)
+      }
+
+      const queryString = query.toString()
 
       const response = await fetch(
-        `${FILE_API_URL}/history?${query.toString()}`,
+        `${FILE_API_URL}/history${queryString ? `?${queryString}` : ''}`,
         {
           headers: {
             Accept: 'application/json',
@@ -462,6 +572,7 @@ function FileDistribution({
         )
       }
 
+      // Prevent an older request from replacing newer results.
       if (requestId !== historyRequestRef.current) return
 
       setTransfers(
@@ -470,15 +581,16 @@ function FileDistribution({
     } catch (err) {
       if (requestId !== historyRequestRef.current) return
 
-      setTransfers([])
+      // Keep the records already on screen. A failed refresh
+      // must not make existing history look like it is gone.
       setError(err.message)
-      showAlert(err.message, 'error')
+      showAlertRef.current(err.message, 'error')
     } finally {
       if (requestId === historyRequestRef.current) {
         setRefreshingTransfers(false)
       }
     }
-  }, [authToken, selectedPCKey, showAlert])
+  }, [authToken, selectedPCKey])
 
   useEffect(() => {
     loadTransfers()
@@ -487,6 +599,63 @@ function FileDistribution({
       historyRequestRef.current += 1
     }
   }, [loadTransfers])
+
+  // Safety filter on the client: even if the API returns more rows than
+  // requested, only the selected PC(s) are shown. With no selection,
+  // every record is shown.
+  const visibleTransfers = useMemo(() => {
+    if (selectedPCs.length === 0) return transfers
+
+    return transfers.filter((item) => {
+      const pcId = getTransferPCId(item)
+
+      // Rows without a PC id cannot be matched, so keep them.
+      return pcId === null || selectedPCs.includes(pcId)
+    })
+  }, [transfers, selectedPCs])
+
+  // Search / status filters applied on top of the PC filter.
+  const filteredTransfers = useMemo(() => {
+    const term = historyFilters.search.trim().toLowerCase()
+
+    return visibleTransfers.filter((item) => {
+      if (term) {
+        const pc = pcs.find(
+          (entry) => String(entry.id) === String(getTransferPCId(item)),
+        )
+
+        const text = [
+          item.original_filename,
+          item.file_name,
+          item.filename,
+          item.pc_name,
+          item.target_pc_name,
+          item.ip_address,
+          pc ? getLocationSummary(pc) : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+
+        if (!text.includes(term)) return false
+      }
+
+      if (
+        historyFilters.status !== 'all' &&
+        getStatusGroup(item.status) !== historyFilters.status
+      ) {
+        return false
+      }
+
+      return true
+    })
+  }, [visibleTransfers, historyFilters, pcs])
+
+  const updateHistoryFilter = (key, value) =>
+    setHistoryFilters((current) => ({ ...current, [key]: value }))
+
+  const resetHistoryFilters = () =>
+    setHistoryFilters(DEFAULT_HISTORY_FILTERS)
 
   // ==================================================
   // PC SELECTION
@@ -515,6 +684,8 @@ function FileDistribution({
         : [...new Set([...current, ...visibleIds])],
     )
   }
+
+  const clearPCSelection = () => setSelectedPCs([])
 
   // ==================================================
   // SELECT FILE
@@ -701,33 +872,35 @@ function FileDistribution({
 
         setRemoteFiles([])
         setSelectedRemoteFiles([])
-        showAlert(err.message, 'error')
+        showAlertRef.current(err.message, 'error')
       } finally {
         if (requestId === remoteRequestRef.current) {
           setRemoteLoading(false)
         }
       }
     },
-    [authToken, remotePCId, showAlert],
+    [authToken, remotePCId],
   )
 
   // ==================================================
   // CHANGE SOURCE PC
   // ==================================================
 
-  const handleRemotePCChange = (event) => {
-    const pcId = event.target.value
+  const selectRemotePC = (pcId) => {
+    const value = pcId ? String(pcId) : ''
+
+    if (value === String(remotePCId)) return
 
     // Invalidate any previous request immediately.
     remoteRequestRef.current += 1
 
-    setRemotePCId(pcId)
+    setRemotePCId(value)
     setRemoteFiles([])
     setSelectedRemoteFiles([])
     setRemoteSearch('')
 
-    if (pcId) {
-      loadRemoteFiles(pcId)
+    if (value) {
+      loadRemoteFiles(value)
     } else {
       setRemoteLoading(false)
     }
@@ -859,6 +1032,7 @@ function FileDistribution({
           file_path: filePath,
           pc_id: remotePCId,
           pc_name: pcName,
+          pc_place: selectedPC ? getLocationSummary(selectedPC) : '',
           size: Number(file?.size || 0),
           status: 'completed',
           received_at: receivedAt,
@@ -894,6 +1068,7 @@ function FileDistribution({
 
   // ==================================================
   // DELETE SHARED HISTORY
+  // (only runs when the user clicks Delete on a record)
   // ==================================================
 
   const handleDelete = async (item) => {
@@ -1018,27 +1193,27 @@ function FileDistribution({
   // COUNTS
   // ==================================================
 
-  const completedCount = transfers.filter((item) =>
+  const completedCount = visibleTransfers.filter((item) =>
     ['completed', 'success'].includes(
       String(item.status || '').toLowerCase(),
     ),
   ).length
 
-  const failedCount = transfers.filter((item) =>
+  const failedCount = visibleTransfers.filter((item) =>
     ['failed', 'error'].includes(
       String(item.status || '').toLowerCase(),
     ),
   ).length
 
-  const pendingCount = transfers.filter((item) =>
+  const pendingCount = visibleTransfers.filter((item) =>
     ['pending', 'sending', 'in_progress', 'processing'].includes(
       String(item.status || '').toLowerCase(),
     ),
   ).length
 
   const transferPercent = (value) =>
-    transfers.length > 0
-      ? Math.round((value / transfers.length) * 100)
+    visibleTransfers.length > 0
+      ? Math.round((value / visibleTransfers.length) * 100)
       : 0
 
   const visibleRemoteFiles = remoteFiles.filter((file) =>
@@ -1105,7 +1280,7 @@ function FileDistribution({
           icon={ArrowUpRight}
           title="Shared Files"
           description="Send documents, images and supported files from the Main PC to laboratory computers."
-          count={`${transfers.length} transfer records`}
+          count={`${visibleTransfers.length} transfer records`}
         />
 
         <TabCard
@@ -1164,28 +1339,28 @@ function FileDistribution({
           </section>
 
           <form onSubmit={handleDistribute} className="space-y-6">
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
-              {/* FILE SELECTION */}
+            {/* FILE SELECTION */}
 
-              <section className={`${commonCard} xl:col-span-2`}>
-                <SectionHeader
-                  icon={Upload}
-                  title="Select File"
-                  subtitle="Choose a supported file from the Main PC."
+            <section className={commonCard}>
+              <SectionHeader
+                icon={Upload}
+                title="Select File"
+                subtitle="Choose a supported file from the Main PC."
+              />
+
+              <div className="p-5 sm:p-6">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  onChange={handleFileChange}
+                  className="hidden"
+                  id="cpcm-file-input"
                 />
 
-                <div className="p-5 sm:p-6">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    onChange={handleFileChange}
-                    className="hidden"
-                    id="cpcm-file-input"
-                  />
-
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                   <label
                     htmlFor="cpcm-file-input"
-                    className="flex min-h-52 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-slate-600 dark:bg-slate-900/40 dark:hover:border-blue-500 dark:hover:bg-blue-500/10"
+                    className="flex min-h-44 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-slate-600 dark:bg-slate-900/40 dark:hover:border-blue-500 dark:hover:bg-blue-500/10"
                   >
                     <div
                       className={`mb-4 flex h-14 w-14 items-center justify-center rounded-xl ${brandIconBox}`}
@@ -1206,180 +1381,245 @@ function FileDistribution({
                     </span>
                   </label>
 
-                  <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
-                    <ShieldAlert size={17} className="mt-0.5 shrink-0" />
+                  <div className="flex flex-col justify-center gap-4">
+                    <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                      <ShieldAlert size={17} className="mt-0.5 shrink-0" />
 
-                    <p>
-                      Installer files are not allowed here. Use Software
-                      Deployment to install software.
-                    </p>
-                  </div>
-
-                  {selectedFile && (
-                    <div className="mt-4 flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 dark:border-blue-500/20 dark:bg-blue-500/10">
-                      {(() => {
-                        const Icon = getFileIcon(selectedFile.name)
-
-                        return (
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
-                            <Icon size={22} strokeWidth={1.9} />
-                          </div>
-                        )
-                      })()}
-
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
-                          {selectedFile.name}
-                        </p>
-
-                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                          {formatBytes(selectedFile.size)}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={removeSelectedFile}
-                        className="rounded-lg p-2 text-rose-500 transition hover:bg-rose-100 dark:hover:bg-rose-500/20"
-                        title="Remove file"
-                        aria-label="Remove selected file"
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="mt-5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <HardDrive size={15} />
-                    Target folder: C:\CPCM\CPCM-Shared
-                  </div>
-                </div>
-              </section>
-
-              {/* PC SELECTION */}
-
-              <section className={`${commonCard} xl:col-span-3`}>
-                <SectionHeader
-                  icon={Monitor}
-                  title="Select Target PCs"
-                  subtitle="Choose laboratory computers to receive the selected file."
-                  right={
-                    <span className="w-fit rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
-                      {selectedPCs.length} Selected
-                    </span>
-                  }
-                />
-
-                <div className="p-5 sm:p-6">
-                  <div className="flex flex-col gap-3 sm:flex-row">
-                    <div className="relative flex-1">
-                      <Search
-                        size={17}
-                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                      />
-
-                      <input
-                        type="search"
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder="Search PC name, IP or location..."
-                        aria-label="Search target PCs"
-                        className={`${inputClass} pl-10`}
-                      />
+                      <p>
+                        Installer files are not allowed here. Use Software
+                        Deployment to install software.
+                      </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={toggleVisiblePCs}
-                      disabled={!filteredPCs.length}
-                      className={secondaryButtonClass}
-                    >
-                      {allVisibleSelected ? 'Deselect All' : 'Select All'}
-                    </button>
-                  </div>
-
-                  <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
-                    <div
-                      className={`flex items-center justify-between px-5 py-3 ${theadClass}`}
-                    >
-                      <span className="font-semibold">
-                        Available Computers
-                      </span>
-                      <span>{filteredPCs.length} PCs</span>
-                    </div>
-
-                    <div className="max-h-[330px] overflow-y-auto">
-                      {loadingPCs ? (
-                        <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                          <RefreshCw
-                            size={20}
-                            className="mx-auto mb-2 animate-spin"
-                          />
-                          Loading computers...
-                        </div>
-                      ) : filteredPCs.length === 0 ? (
-                        <EmptyState icon={Monitor} title="No PCs found" />
-                      ) : (
-                        filteredPCs.map((pc) => {
-                          const id = String(pc.id)
-                          const checked = selectedPCs.includes(id)
-                          const status = getPCStatus(pc.status)
+                    {selectedFile ? (
+                      <div className="flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 dark:border-blue-500/20 dark:bg-blue-500/10">
+                        {(() => {
+                          const Icon = getFileIcon(selectedFile.name)
 
                           return (
-                            <label
-                              key={id}
-                              className={`flex cursor-pointer items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 transition-colors last:border-b-0 dark:border-slate-700 ${
-                                checked
-                                  ? 'bg-blue-50 dark:bg-blue-500/10'
-                                  : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
-                              }`}
-                            >
-                              <div className="flex min-w-0 items-center gap-3">
-                                <span
-                                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
-                                >
-                                  <Monitor size={18} strokeWidth={1.8} />
-                                </span>
-
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">
-                                      {pc.pc_name || `PC ${id}`}
-                                    </p>
-
-                                    <span
-                                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${getPCStatusStyle(status)}`}
-                                    >
-                                      <span
-                                        className={`h-1.5 w-1.5 rounded-full ${getPCStatusDot(status)}`}
-                                      />
-                                      {status}
-                                    </span>
-                                  </div>
-
-                                  <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
-                                    {pc.ip_address || 'No IP address'}
-                                    {pc.location ? ` · ${pc.location}` : ''}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => togglePC(id)}
-                                aria-label={`Select ${pc.pc_name || `PC ${id}`}`}
-                                className="h-4 w-4 shrink-0 cursor-pointer accent-blue-600"
-                              />
-                            </label>
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+                              <Icon size={22} strokeWidth={1.9} />
+                            </div>
                           )
-                        })
-                      )}
+                        })()}
+
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
+                            {selectedFile.name}
+                          </p>
+
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            {formatBytes(selectedFile.size)}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={removeSelectedFile}
+                          className="rounded-lg p-2 text-rose-500 transition hover:bg-rose-100 dark:hover:bg-rose-500/20"
+                          title="Remove file"
+                          aria-label="Remove selected file"
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-400">
+                        No file selected yet.
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <HardDrive size={15} />
+                      Target folder: C:\CPCM\CPCM-Shared
                     </div>
                   </div>
                 </div>
-              </section>
-            </div>
+              </div>
+            </section>
+
+            {/* PC SELECTION */}
+
+            <section className={commonCard}>
+              <SectionHeader
+                icon={Monitor}
+                title="Select Target PCs"
+                subtitle="Choose laboratory computers to receive the selected file."
+                right={
+                  <span className="w-fit rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+                    {selectedPCs.length} Selected
+                  </span>
+                }
+              />
+
+              <div className="p-5 sm:p-6">
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  <div className="relative flex-1">
+                    <Search
+                      size={17}
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    />
+
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Search PC name, IP, table, slot or OS..."
+                      aria-label="Search target PCs"
+                      className={`${inputClass} pl-10`}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={toggleVisiblePCs}
+                    disabled={!filteredPCs.length}
+                    className={secondaryButtonClass}
+                  >
+                    {allVisibleSelected ? 'Deselect All' : 'Select All'}
+                  </button>
+
+                  {selectedPCs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearPCSelection}
+                      className={secondaryButtonClass}
+                    >
+                      <X size={15} />
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                  {filteredPCs.length} computer(s) shown · Online computers are
+                  listed first
+                </p>
+
+                <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+                  {loadingPCs ? (
+                    <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <RefreshCw
+                        size={20}
+                        className="mx-auto mb-2 animate-spin"
+                      />
+                      Loading computers...
+                    </div>
+                  ) : filteredPCs.length === 0 ? (
+                    <EmptyState icon={Monitor} title="No PCs found" />
+                  ) : (
+                    <div className="max-h-[480px] w-full overflow-auto">
+                      <table className="w-full min-w-[900px] border-collapse text-left text-sm">
+                        <thead className={`sticky top-0 z-10 ${theadClass}`}>
+                          <tr>
+                            <th scope="col" className="w-14 px-5 py-4">
+                              <input
+                                type="checkbox"
+                                checked={allVisibleSelected}
+                                onChange={toggleVisiblePCs}
+                                aria-label="Select all visible PCs"
+                                className="h-4 w-4 cursor-pointer accent-blue-600"
+                              />
+                            </th>
+                            <th scope="col" className={thClass}>PC Name</th>
+                            <th scope="col" className={thClass}>IP Address</th>
+                            <th scope="col" className={thClass}>Location</th>
+                            <th scope="col" className={thClass}>
+                              Position (Slot)
+                            </th>
+                            <th scope="col" className={thClass}>OS</th>
+                            <th scope="col" className={thClass}>Status</th>
+                          </tr>
+                        </thead>
+
+                        <tbody className={tbodyClass}>
+                          {filteredPCs.map((pc) => {
+                            const id = String(pc.id)
+                            const checked = selectedPCs.includes(id)
+                            const status = getPCStatus(pc.status)
+                            const os = getPCOS(pc)
+
+                            return (
+                              <tr
+                                key={id}
+                                onClick={() => togglePC(id)}
+                                className={`cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-blue-50/70 dark:bg-blue-500/10'
+                                    : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
+                                }`}
+                              >
+                                <td className="px-5 py-5">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => togglePC(id)}
+                                    onClick={(event) => event.stopPropagation()}
+                                    aria-label={`Select ${pc.pc_name || `PC ${id}`}`}
+                                    className="h-4 w-4 cursor-pointer accent-blue-600"
+                                  />
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <div className="flex items-center gap-4">
+                                    <span
+                                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
+                                    >
+                                      <Monitor size={21} strokeWidth={1.8} />
+                                    </span>
+
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                                        {pc.pc_name || `PC ${id}`}
+                                      </p>
+
+                                      <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                                        ID: {id}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="whitespace-nowrap px-5 py-5 text-slate-500 dark:text-slate-400">
+                                  {pc.ip_address || '—'}
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <LocationLabel pc={pc} />
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <SlotBadge pc={pc} />
+                                </td>
+
+                                <td className="px-5 py-5 text-slate-500 dark:text-slate-400">
+                                  {os || '—'}
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <span
+                                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold capitalize ${getPCStatusStyle(status)}`}
+                                  >
+                                    <span
+                                      className={`h-2 w-2 rounded-full ${getPCStatusDot(status)} ${
+                                        status === 'online'
+                                          ? 'animate-pulse'
+                                          : ''
+                                      }`}
+                                    />
+                                    {status}
+                                  </span>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
 
             {/* SEND BUTTON */}
 
@@ -1420,10 +1660,15 @@ function FileDistribution({
           </form>
 
           <TransferHistory
-            transfers={transfers}
+            transfers={filteredTransfers}
+            totalCount={visibleTransfers.length}
+            filters={historyFilters}
+            onFilterChange={updateHistoryFilter}
+            onResetFilters={resetHistoryFilters}
             pcs={pcs}
             selectedPCs={selectedPCs}
             onRemovePC={togglePC}
+            onClearSelection={clearPCSelection}
             refreshing={refreshingTransfers}
             deletingId={deletingId}
             onRefresh={loadTransfers}
@@ -1501,96 +1746,273 @@ function FileDistribution({
             <div className="space-y-5 p-5 sm:p-6">
               {/* SOURCE PC */}
 
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
-                <div>
-                  <label
-                    htmlFor="source-pc"
-                    className="mb-2 block text-sm font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    Select Source Sub PC
-                  </label>
+              <div className="space-y-4">
+                <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Select Source Sub PC
+                    </p>
 
-                  <select
-                    id="source-pc"
-                    value={remotePCId}
-                    onChange={handleRemotePCChange}
-                    disabled={loadingPCs || receivingFiles}
-                    className={inputClass}
-                  >
-                    <option value="">
-                      {loadingPCs
-                        ? 'Loading registered computers...'
-                        : 'Choose a registered computer...'}
-                    </option>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {sourcePCs.length} computer(s) shown · Choose one
+                      computer to browse its files
+                    </p>
+                  </div>
 
-                    {receivedPCs.map((pc) => {
-                      const status = getPCStatus(pc.status)
-                      const pcName = pc.pc_name || `PC ${pc.id}`
-                      const ipAddress = pc.ip_address || 'No IP address'
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div className="relative w-full sm:w-64">
+                      <Search
+                        size={17}
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                      />
 
-                      return (
-                        <option key={pc.id} value={String(pc.id)}>
-                          {`${pcName} — ${ipAddress} — ${status.toUpperCase()}`}
-                        </option>
-                      )
-                    })}
-                  </select>
+                      <input
+                        type="search"
+                        value={sourceSearch}
+                        onChange={(event) => setSourceSearch(event.target.value)}
+                        placeholder="Search PC, IP, table, slot or OS..."
+                        aria-label="Search source PCs"
+                        className={`${inputClass} pl-10`}
+                      />
+                    </div>
 
-                  {selectedRemotePC && (
-                    <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-900/40">
-                      <span
-                        className={`flex h-10 w-10 items-center justify-center rounded-lg ${getPCIconStyle(selectedRemotePCStatus)}`}
-                      >
-                        <Monitor size={20} strokeWidth={1.8} />
-                      </span>
+                    <div className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60">
+                      {[
+                        { value: 'all', label: 'All' },
+                        { value: 'online', label: 'Online' },
+                        { value: 'offline', label: 'Offline' },
+                      ].map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => setSourceFilter(option.value)}
+                          aria-pressed={sourceFilter === option.value}
+                          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                            sourceFilter === option.value
+                              ? 'bg-white text-emerald-700 shadow-sm dark:bg-slate-800 dark:text-emerald-300'
+                              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {option.label}
+                          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+                            {sourceCounts[option.value]}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
 
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-slate-800 dark:text-slate-100">
-                          {selectedRemotePC.pc_name ||
-                            `PC ${selectedRemotePC.id}`}
-                        </p>
+                    <button
+                      type="button"
+                      onClick={() => loadRemoteFiles()}
+                      disabled={!remotePCId || remoteLoading || receivingFiles}
+                      className={secondaryButtonClass}
+                    >
+                      <RefreshCw
+                        size={16}
+                        className={remoteLoading ? 'animate-spin' : ''}
+                      />
+                      Refresh Folder
+                    </button>
+                  </div>
+                </div>
 
-                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {/* Selected source PC */}
+
+                {selectedRemotePC && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-500/20 dark:bg-emerald-500/10">
+                    <span
+                      className={`flex h-11 w-11 items-center justify-center rounded-lg ${getPCIconStyle(selectedRemotePCStatus)}`}
+                    >
+                      <Monitor size={21} strokeWidth={1.8} />
+                    </span>
+
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                        Selected source
+                      </p>
+
+                      <p className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {selectedRemotePC.pc_name || `PC ${selectedRemotePC.id}`}
+                      </p>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span>
                           {selectedRemotePC.ip_address || 'No IP address'}
-                        </p>
-                      </div>
+                        </span>
 
+                        <LocationLabel pc={selectedRemotePC} />
+
+                        <SlotBadge pc={selectedRemotePC} />
+                      </div>
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold capitalize ${getPCStatusStyle(selectedRemotePCStatus)}`}
+                    >
                       <span
-                        className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold capitalize ${getPCStatusStyle(selectedRemotePCStatus)}`}
-                      >
-                        <span
-                          className={`h-2 w-2 rounded-full ${getPCStatusDot(selectedRemotePCStatus)}`}
-                        />
-                        {selectedRemotePCStatus}
-                      </span>
+                        className={`h-2 w-2 rounded-full ${getPCStatusDot(selectedRemotePCStatus)}`}
+                      />
+                      {selectedRemotePCStatus}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => selectRemotePC('')}
+                      disabled={receivingFiles}
+                      className={secondaryButtonClass}
+                    >
+                      <X size={15} />
+                      Clear
+                    </button>
+                  </div>
+                )}
+
+                {selectedRemotePC && selectedRemotePCStatus === 'offline' && (
+                  <p className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
+                    <AlertCircle size={14} />
+                    This computer is offline. Its files may not be readable.
+                  </p>
+                )}
+
+                {/* Source PC table */}
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+                  {loadingPCs ? (
+                    <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <RefreshCw
+                        size={20}
+                        className="mx-auto mb-2 animate-spin"
+                      />
+                      Loading registered computers...
+                    </div>
+                  ) : sourcePCs.length === 0 ? (
+                    <EmptyState
+                      icon={Monitor}
+                      title="No computers found"
+                      text={
+                        pcs.length === 0
+                          ? 'No registered PCs are currently available.'
+                          : 'No computers match your search or filter.'
+                      }
+                    />
+                  ) : (
+                    <div className="max-h-[360px] w-full overflow-auto">
+                      <table className="w-full min-w-[900px] border-collapse text-left text-sm">
+                        <thead className={`sticky top-0 z-10 ${theadClass}`}>
+                          <tr>
+                            <th scope="col" className="w-14 px-5 py-4">
+                              <span className="sr-only">Select</span>
+                            </th>
+                            <th scope="col" className={thClass}>PC Name</th>
+                            <th scope="col" className={thClass}>IP Address</th>
+                            <th scope="col" className={thClass}>Location</th>
+                            <th scope="col" className={thClass}>
+                              Position (Slot)
+                            </th>
+                            <th scope="col" className={thClass}>OS</th>
+                            <th scope="col" className={thClass}>Status</th>
+                          </tr>
+                        </thead>
+
+                        <tbody className={tbodyClass}>
+                          {sourcePCs.map((pc) => {
+                            const id = String(pc.id)
+                            const checked = String(remotePCId) === id
+                            const status = getPCStatus(pc.status)
+                            const os = getPCOS(pc)
+
+                            return (
+                              <tr
+                                key={id}
+                                onClick={() => {
+                                  if (!receivingFiles) selectRemotePC(id)
+                                }}
+                                aria-selected={checked}
+                                className={`transition-colors ${
+                                  receivingFiles
+                                    ? 'cursor-not-allowed opacity-70'
+                                    : 'cursor-pointer'
+                                } ${
+                                  checked
+                                    ? 'bg-emerald-50/70 ring-1 ring-inset ring-emerald-400 dark:bg-emerald-500/10'
+                                    : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
+                                }`}
+                              >
+                                <td className="px-5 py-5">
+                                  <input
+                                    type="radio"
+                                    name="source-pc"
+                                    checked={checked}
+                                    disabled={receivingFiles}
+                                    onChange={() => selectRemotePC(id)}
+                                    onClick={(event) => event.stopPropagation()}
+                                    aria-label={`Select ${pc.pc_name || `PC ${id}`}`}
+                                    className="h-4 w-4 cursor-pointer accent-emerald-600"
+                                  />
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <div className="flex items-center gap-4">
+                                    <span
+                                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
+                                    >
+                                      <Monitor size={21} strokeWidth={1.8} />
+                                    </span>
+
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                                        {pc.pc_name || `PC ${id}`}
+                                      </p>
+
+                                      <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                                        ID: {id}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="whitespace-nowrap px-5 py-5 text-slate-500 dark:text-slate-400">
+                                  {pc.ip_address || '—'}
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <LocationLabel pc={pc} />
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <SlotBadge pc={pc} />
+                                </td>
+
+                                <td className="px-5 py-5 text-slate-500 dark:text-slate-400">
+                                  {os || '—'}
+                                </td>
+
+                                <td className="px-5 py-5">
+                                  <span
+                                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold capitalize ${getPCStatusStyle(status)}`}
+                                  >
+                                    <span
+                                      className={`h-2 w-2 rounded-full ${getPCStatusDot(status)} ${
+                                        status === 'online'
+                                          ? 'animate-pulse'
+                                          : ''
+                                      }`}
+                                    />
+                                    {status}
+                                  </span>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   )}
-
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                    Remote folder: C:\CPCM\CPCM-Received
-                  </p>
-
-                  {pcs.length === 0 && !loadingPCs && (
-                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
-                      No registered PCs are currently available.
-                    </p>
-                  )}
                 </div>
 
-                <div className="flex items-start lg:pt-7">
-                  <button
-                    type="button"
-                    onClick={() => loadRemoteFiles()}
-                    disabled={!remotePCId || remoteLoading || receivingFiles}
-                    className={`${secondaryButtonClass} w-full lg:w-auto`}
-                  >
-                    <RefreshCw
-                      size={16}
-                      className={remoteLoading ? 'animate-spin' : ''}
-                    />
-                    Refresh Folder
-                  </button>
-                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Remote folder: C:\CPCM\CPCM-Received
+                </p>
               </div>
 
               {/* REMOTE FILE HEADER */}
@@ -2021,15 +2443,21 @@ function SummaryCard({
 
 function TransferHistory({
   transfers,
+  totalCount,
+  filters,
+  onFilterChange,
+  onResetFilters,
   pcs,
   selectedPCs,
   onRemovePC,
+  onClearSelection,
   refreshing,
   deletingId,
   onRefresh,
   onDelete,
 }) {
   const hasSelection = selectedPCs.length > 0
+  const filtersActive = areFiltersActive(filters)
 
   const selectedPCDetails = selectedPCs.map((id) => {
     const pc = pcs.find(
@@ -2047,12 +2475,12 @@ function TransferHistory({
       <SectionHeader
         icon={History}
         title="Shared Files History"
-        subtitle="Showing shared files only for the PC(s) you selected above."
+        subtitle="Shows all shared file history, or only the selected PC(s)."
         right={
           <button
             type="button"
             onClick={onRefresh}
-            disabled={refreshing || !hasSelection}
+            disabled={refreshing}
             className={secondaryButtonClass}
           >
             <RefreshCw
@@ -2066,9 +2494,21 @@ function TransferHistory({
 
       <div className="space-y-3 border-b border-slate-100 px-5 py-4 sm:px-6 dark:border-slate-700">
         <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 dark:border-blue-500/20 dark:bg-blue-500/10">
-          <p className="text-xs font-semibold text-blue-700 dark:text-blue-300">
-            Showing History For
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-blue-700 dark:text-blue-300">
+              Showing History For
+            </p>
+
+            {hasSelection && (
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="text-xs font-semibold text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
+              >
+                Show all PCs
+              </button>
+            )}
+          </div>
 
           {hasSelection ? (
             <div className="mt-2 flex flex-wrap gap-2">
@@ -2094,7 +2534,7 @@ function TransferHistory({
             </div>
           ) : (
             <p className="mt-1 text-sm font-bold text-blue-800 dark:text-blue-200">
-              No PC selected
+              All PCs
             </p>
           )}
         </div>
@@ -2102,13 +2542,85 @@ function TransferHistory({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {hasSelection
-              ? 'Only transfers sent to the selected PC(s) are shown.'
-              : 'Select a PC in "Select Target PCs" to see its shared files.'}
+              ? 'Only transfers sent to the selected PC(s) are shown. Deselect them to see all history again.'
+              : 'Showing shared file history for all PCs. Select a PC in "Select Target PCs" to filter.'}
           </p>
 
           <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
-            {transfers.length} record(s)
+            {filtersActive
+              ? `${transfers.length} of ${totalCount} record(s)`
+              : `${transfers.length} record(s)`}
           </span>
+        </div>
+
+        {/* FILTERS */}
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div>
+              <label
+                htmlFor="history-search"
+                className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300"
+              >
+                Search
+              </label>
+
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+
+                <input
+                  id="history-search"
+                  type="search"
+                  value={filters.search}
+                  onChange={(event) =>
+                    onFilterChange('search', event.target.value)
+                  }
+                  placeholder="File name, PC name, IP, table or slot..."
+                  className={`${inputClass} pl-9`}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="history-status"
+                className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300"
+              >
+                Status
+              </label>
+
+              <select
+                id="history-status"
+                value={filters.status}
+                onChange={(event) =>
+                  onFilterChange('status', event.target.value)
+                }
+                className={inputClass}
+              >
+                {STATUS_FILTER_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {filtersActive && (
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className={secondaryButtonClass}
+              >
+                <X size={15} />
+                Clear Filters
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2125,17 +2637,7 @@ function TransferHistory({
           </thead>
 
           <tbody className={tbodyClass}>
-            {!hasSelection ? (
-              <tr>
-                <td colSpan={5}>
-                  <EmptyState
-                    icon={Monitor}
-                    title="Select a PC to view its shared files"
-                    text='Tick one or more PCs in "Select Target PCs".'
-                  />
-                </td>
-              </tr>
-            ) : refreshing && transfers.length === 0 ? (
+            {refreshing && totalCount === 0 ? (
               <tr>
                 <td colSpan={5} className="px-5 py-12 text-center">
                   <RefreshCw
@@ -2153,8 +2655,20 @@ function TransferHistory({
                 <td colSpan={5}>
                   <EmptyState
                     icon={FolderOpen}
-                    title="No shared files for the selected PC(s)"
-                    text="No files have been transferred to the selected PC(s) yet."
+                    title={
+                      filtersActive
+                        ? 'No records match your filters'
+                        : hasSelection
+                          ? 'No shared files for the selected PC(s)'
+                          : 'No shared files yet'
+                    }
+                    text={
+                      filtersActive
+                        ? 'Try a different search or status, or clear the filters.'
+                        : hasSelection
+                          ? 'No files have been transferred to the selected PC(s) yet.'
+                          : 'Files you distribute to laboratory computers will appear here.'
+                    }
                   />
                 </td>
               </tr>
@@ -2168,6 +2682,11 @@ function TransferHistory({
 
                 const Icon = getFileIcon(fileName)
                 const isDeleting = deletingId === String(item.id)
+
+                // Current table and slot of the target PC.
+                const targetPC = pcs.find(
+                  (pc) => String(pc.id) === String(getTransferPCId(item)),
+                )
 
                 return (
                   <tr
@@ -2196,6 +2715,12 @@ function TransferHistory({
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         {item.ip_address || '—'}
                       </p>
+
+                      {targetPC && (
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          {getLocationSummary(targetPC)}
+                        </p>
+                      )}
                     </td>
 
                     <td className="whitespace-nowrap px-5 py-4 text-slate-500 dark:text-slate-400">
@@ -2342,6 +2867,7 @@ function ReceivedHistory({ history, onDelete, onClear }) {
 
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         PC ID: {item.pc_id}
+                        {item.pc_place ? ` · ${item.pc_place}` : ''}
                       </p>
                     </td>
 

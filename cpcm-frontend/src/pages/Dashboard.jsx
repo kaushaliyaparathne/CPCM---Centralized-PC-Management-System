@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from 'react'
 
 import {
@@ -10,7 +9,22 @@ import {
   Computer,
   ChevronLeft,
   ChevronRight,
+  LayoutGrid,
 } from 'lucide-react'
+
+// ==========================================
+// API CONFIGURATION
+// ==========================================
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:5000'
+).replace(/\/+$/, '')
+
+const LOCATION_API_URL =
+  import.meta.env.VITE_LOCATION_API_URL || `${API_BASE_URL}/api/tables`
+
+const REFRESH_MS = 5000
+const NOT_ASSIGNED = 'Not assigned'
 
 // ==========================================
 // DASHBOARD SLIDES
@@ -47,8 +61,10 @@ const slides = [
 const commonCard =
   'rounded-xl border border-slate-200 bg-white shadow-sm transition-all duration-200 dark:border-slate-700 dark:bg-slate-800'
 
+const cellClass = 'px-3 py-2.5 align-middle'
+
 // ==========================================
-// STAT CARDS: LIGHT PASTEL COLOURS
+// STAT CARDS
 // ==========================================
 
 const statStyles = {
@@ -82,10 +98,334 @@ const statStyles = {
   },
 }
 
-// Safe default outside the component
 const EMPTY_LIST = []
 
 const normalize = (value) => String(value ?? '').trim().toLowerCase()
+
+// ==========================================
+// PC FIELD HELPERS
+// ==========================================
+
+function normalizePC(pc = {}) {
+  return {
+    ...pc,
+    pc_name:
+      pc.pc_name ||
+      pc.name ||
+      pc.hostname ||
+      pc.computerName ||
+      pc.computer_name ||
+      'Unnamed PC',
+    ip_address: pc.ip_address || pc.ip || pc.ipAddress || '—',
+    location:
+      pc.location || pc.department || pc.table_name || pc.table || '—',
+    os: pc.os || pc.operating_system || pc.operatingSystem || '—',
+  }
+}
+
+function formatLastSeenParts(value) {
+  if (!value) return { date: 'Never', time: '', full: 'Never' }
+
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    const raw = String(value).trim().replace('T', ' ')
+    const [datePart, ...rest] = raw.split(/\s+/)
+
+    return {
+      date: datePart || raw,
+      time: rest.join(' ').slice(0, 11),
+      full: raw,
+    }
+  }
+
+  return {
+    date: date.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+    }),
+    time: date.toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    }),
+    full: date.toLocaleString(),
+  }
+}
+
+function lastSeenTime(pc) {
+  const time = new Date(pc?.last_seen ?? 0).getTime()
+
+  return Number.isNaN(time) ? 0 : time
+}
+
+// ==========================================
+// SLOT HELPERS
+// ==========================================
+
+const SLOT_VALUE_FIELDS = [
+  'position_slot',
+  'slot_number',
+  'slot_no',
+  'slot',
+  'slot_label',
+  'position',
+  'table_slot',
+  'seat_number',
+  'seat',
+]
+
+const PC_ID_FIELDS = ['pc_id', 'computer_id', 'computerId', 'pcId']
+const PC_NAME_FIELDS = ['pc_name', 'pcName', 'computer_name', 'computerName']
+const PC_IP_FIELDS = ['ip_address', 'ipAddress', 'pc_ip']
+
+function pickField(obj, fields) {
+  for (const field of fields) {
+    const value = obj?.[field]
+
+    if (
+      value !== undefined &&
+      value !== null &&
+      String(value).trim() !== ''
+    ) {
+      return value
+    }
+  }
+
+  return null
+}
+
+function formatSlot(raw) {
+  if (raw === null || raw === undefined) return NOT_ASSIGNED
+
+  const text = String(raw).trim()
+
+  if (!text) return NOT_ASSIGNED
+
+  if (/^\d+$/.test(text)) {
+    const number = Number(text)
+
+    return number > 0
+      ? `Slot ${String(number).padStart(2, '0')}`
+      : NOT_ASSIGNED
+  }
+
+  return text
+}
+
+function buildSlotLookup(payload) {
+  const byId = new Map()
+  const byName = new Map()
+  const byIp = new Map()
+
+  const visit = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 6) return
+
+    if (Array.isArray(node)) {
+      node.forEach((item) => visit(item, depth + 1))
+      return
+    }
+
+    const slot = pickField(node, SLOT_VALUE_FIELDS)
+
+    if (slot !== null) {
+      const nested = node.pc || node.computer || {}
+
+      const id =
+        pickField(node, PC_ID_FIELDS) ?? pickField(nested, ['id'])
+
+      const name =
+        pickField(node, PC_NAME_FIELDS) ??
+        pickField(nested, PC_NAME_FIELDS)
+
+      const ip =
+        pickField(node, PC_IP_FIELDS) ??
+        pickField(nested, PC_IP_FIELDS)
+
+      if (id !== null) byId.set(String(id), slot)
+
+      if (name !== null) {
+        byName.set(String(name).trim().toLowerCase(), slot)
+      }
+
+      if (ip !== null) byIp.set(String(ip).trim(), slot)
+    }
+
+    Object.values(node).forEach((value) => visit(value, depth + 1))
+  }
+
+  visit(payload)
+
+  return { byId, byName, byIp }
+}
+
+function findSlotForPC(pc, lookup) {
+  if (!lookup) return null
+
+  const name = String(pc.pc_name || pc.name || pc.hostname || '')
+    .trim()
+    .toLowerCase()
+
+  const ip = String(pc.ip_address || pc.ip || '').trim()
+
+  if (pc.id != null && lookup.byId.has(String(pc.id))) {
+    return lookup.byId.get(String(pc.id))
+  }
+
+  if (name && lookup.byName.has(name)) {
+    return lookup.byName.get(name)
+  }
+
+  if (ip && lookup.byIp.has(ip)) {
+    return lookup.byIp.get(ip)
+  }
+
+  return null
+}
+
+// ==========================================
+// AUTH TOKEN
+//
+// Looks for the login token in this order:
+//   1. the authToken prop (passed from App.jsx)
+//   2. well-known keys in localStorage, then sessionStorage
+//   3. any storage key whose name contains "token"
+//
+// Values saved as JSON (for example {"token":"..."}) and
+// values with quotes or a "Bearer " prefix are cleaned up.
+// ==========================================
+
+const TOKEN_KEYS = [
+  'authToken',
+  'token',
+  'accessToken',
+  'access_token',
+  'jwt',
+  'cpcm_token',
+  'cpcmToken',
+  'userToken',
+]
+
+function cleanToken(value) {
+  if (value === null || value === undefined) return ''
+
+  let text = String(value).trim()
+
+  if (!text) return ''
+
+  // JSON value, e.g. {"token":"abc"}
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text)
+
+      text = String(
+        parsed?.token ||
+          parsed?.accessToken ||
+          parsed?.access_token ||
+          '',
+      ).trim()
+    } catch {
+      return ''
+    }
+  }
+
+  return text
+    .replace(/^["']|["']$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .trim()
+}
+
+function readTokenFromStorage(storage) {
+  try {
+    for (const key of TOKEN_KEYS) {
+      const token = cleanToken(storage.getItem(key))
+
+      if (token) return token
+    }
+
+    // Fallback: any key that looks like a token key.
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i)
+
+      if (key && /token/i.test(key)) {
+        const token = cleanToken(storage.getItem(key))
+
+        if (token) return token
+      }
+    }
+  } catch {
+    // Storage may be blocked.
+  }
+
+  return ''
+}
+
+function getAuthToken(authToken) {
+  return (
+    cleanToken(authToken) ||
+    readTokenFromStorage(window.localStorage) ||
+    readTokenFromStorage(window.sessionStorage) ||
+    ''
+  )
+}
+
+// ==========================================
+// PC ID SORT HELPER
+// ==========================================
+
+// Sort numerically: 1, 2, 3, 4, 10
+// Prefer display_id, otherwise use database id.
+function getPCSortId(pc) {
+  const value = pc.display_id ?? pc.id
+
+  if (value === null || value === undefined || String(value).trim() === '') {
+    return null
+  }
+
+  const number = Number(value)
+
+  return Number.isFinite(number) ? number : null
+}
+
+function sortPCsById(a, b) {
+  const idA = getPCSortId(a)
+  const idB = getPCSortId(b)
+
+  if (idA !== null && idB !== null) {
+    return idA - idB
+  }
+
+  if (idA !== null) return -1
+  if (idB !== null) return 1
+
+  return String(a.display_id ?? a.id ?? '').localeCompare(
+    String(b.display_id ?? b.id ?? ''),
+    undefined,
+    { numeric: true, sensitivity: 'base' },
+  )
+}
+
+// ==========================================
+// SMALL COMPONENTS
+// ==========================================
+
+function SlotBadge({ label }) {
+  const assigned = label !== NOT_ASSIGNED
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-semibold ${
+        assigned
+          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+          : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-600 dark:bg-slate-700/40 dark:text-slate-400'
+      }`}
+    >
+      <LayoutGrid size={13} className="shrink-0" />
+      {label}
+    </span>
+  )
+}
 
 // ==========================================
 // DASHBOARD COMPONENT
@@ -97,12 +437,17 @@ function Dashboard({
   offlineCount,
   locationCount,
   onViewPCs,
+  authToken,
 }) {
   const [slideIndex, setSlideIndex] = useState(0)
+  const [slotLookup, setSlotLookup] = useState(null)
 
   const safePCs = Array.isArray(pcs) ? pcs : EMPTY_LIST
 
-  // Auto slideshow
+  // ========================================
+  // AUTO SLIDESHOW
+  // ========================================
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       setSlideIndex((current) => (current + 1) % slides.length)
@@ -110,6 +455,84 @@ function Dashboard({
 
     return () => window.clearInterval(timer)
   }, [slideIndex])
+
+  // ========================================
+  // LOAD SLOTS FROM TABLE MANAGEMENT
+  //
+  // - No request is sent when there is no token.
+  // - After a 401 the polling stops, so the console and the
+  //   server are not flooded every 5 seconds.
+  // - The effect restarts when the authToken prop changes.
+  // ========================================
+
+  useEffect(() => {
+    let cancelled = false
+    let unauthorized = false
+    let timerId = null
+
+    const stopPolling = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId)
+        timerId = null
+      }
+    }
+
+    const loadSlots = async () => {
+      if (cancelled || unauthorized) return
+
+      const token = getAuthToken(authToken)
+
+      if (!token) {
+        console.warn(
+          '[Dashboard] No login token found. Slot data was not loaded.'
+        )
+        unauthorized = true
+        stopPolling()
+        return
+      }
+
+      try {
+        const response = await fetch(LOCATION_API_URL, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          cache: 'no-store',
+        })
+
+        if (response.status === 401) {
+          console.warn(
+            '[Dashboard] Slot request was rejected (401). Please log in again.'
+          )
+          unauthorized = true
+          stopPolling()
+          return
+        }
+
+        if (!response.ok) return
+
+        const data = await response.json().catch(() => null)
+
+        if (!cancelled && data) {
+          setSlotLookup(buildSlotLookup(data))
+        }
+      } catch {
+        // Slot data is optional.
+      }
+    }
+
+    void loadSlots()
+
+    timerId = window.setInterval(() => {
+      void loadSlots()
+    }, REFRESH_MS)
+
+    return () => {
+      cancelled = true
+      stopPolling()
+    }
+  }, [authToken])
 
   // ========================================
   // CALCULATE PC STATISTICS
@@ -152,16 +575,27 @@ function Dashboard({
       : calculatedStats.locations
 
   // ========================================
-  // RECENTLY ONLINE COMPUTERS
+  // ONLINE PCs - SORT BY PC ID
   // ========================================
 
   const onlinePCs = useMemo(
     () =>
       safePCs
         .filter((pc) => normalize(pc.status) === 'online')
-        .slice(-5)
-        .reverse(),
-    [safePCs],
+        .map((pc) => {
+          const slotRaw =
+            pickField(pc, SLOT_VALUE_FIELDS) ??
+            findSlotForPC(pc, slotLookup)
+
+          return {
+            ...normalizePC(pc),
+            slot_label: formatSlot(slotRaw),
+          }
+        })
+        // Ascending PC ID order.
+        // All online PCs are displayed.
+        .sort(sortPCsById),
+    [safePCs, slotLookup],
   )
 
   // ========================================
@@ -327,8 +761,6 @@ function Dashboard({
               key={stat.title}
               className={`rounded-xl border p-5 ${styles.card}`}
             >
-              {/* TITLE + ICON */}
-
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className={`text-sm font-medium ${styles.text}`}>
@@ -346,8 +778,6 @@ function Dashboard({
                   <Icon size={22} strokeWidth={1.9} />
                 </span>
               </div>
-
-              {/* PROGRESS BAR + NOTE */}
 
               <div className="mt-4">
                 <div
@@ -425,73 +855,129 @@ function Dashboard({
             </p>
           </div>
         ) : (
-          /* PC TABLE */
-
           <div className="w-full overflow-x-auto">
-            <table className="w-full min-w-[600px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[900px] border-collapse text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
                 <tr>
-                  <th scope="col" className="px-5 py-4 font-semibold">
-                    PC Name
-                  </th>
-
-                  <th scope="col" className="px-5 py-4 font-semibold">
-                    IP Address
-                  </th>
-
-                  <th scope="col" className="px-5 py-4 font-semibold">
-                    Location
-                  </th>
-
-                  <th scope="col" className="px-5 py-4 font-semibold">
-                    Status
-                  </th>
+                  {[
+                    'ID',
+                    'PC Name',
+                    'IP Address',
+                    'Location',
+                    'Position (Slot)',
+                    'OS',
+                    'Status',
+                    'Last Seen',
+                  ].map((heading) => (
+                    <th
+                      key={heading}
+                      scope="col"
+                      className="whitespace-nowrap px-3 py-3 font-semibold"
+                    >
+                      {heading}
+                    </th>
+                  ))}
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-                {onlinePCs.map((pc, index) => (
-                  <tr
-                    key={pc.id ?? pc.pc_name ?? index}
-                    className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
-                  >
-                    {/* PC NAME */}
+                {onlinePCs.map((pc, index) => {
+                  const lastSeen = formatLastSeenParts(pc.last_seen)
 
-                    <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
-                      <div className="flex items-center gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
-                          <Monitor size={18} strokeWidth={1.8} />
+                  return (
+                    <tr
+                      key={pc.id ?? pc.pc_name ?? index}
+                      className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
+                    >
+                      {/* ID */}
+
+                      <td
+                        className={`${cellClass} w-14 font-semibold text-slate-700 dark:text-slate-200`}
+                      >
+                        {pc.display_id ?? pc.id ?? '—'}
+                      </td>
+
+                      {/* PC NAME */}
+
+                      <td className={`${cellClass} min-w-[200px]`}>
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+                            <Monitor size={16} strokeWidth={1.8} />
+                          </span>
+
+                          <p
+                            className="min-w-0 whitespace-normal break-words text-sm font-semibold leading-snug text-slate-800 dark:text-slate-200"
+                            title={pc.pc_name}
+                          >
+                            {pc.pc_name}
+                          </p>
+                        </div>
+                      </td>
+
+                      {/* IP ADDRESS */}
+
+                      <td
+                        className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                      >
+                        {pc.ip_address}
+                      </td>
+
+                      {/* LOCATION */}
+
+                      <td
+                        className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin
+                            size={14}
+                            className="shrink-0 text-violet-500"
+                          />
+                          {pc.location}
                         </span>
+                      </td>
 
-                        {pc.pc_name || 'Unnamed PC'}
-                      </div>
-                    </td>
+                      {/* POSITION (SLOT) */}
 
-                    {/* IP ADDRESS */}
+                      <td className={cellClass}>
+                        <SlotBadge label={pc.slot_label} />
+                      </td>
 
-                    <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                      {pc.ip_address || '—'}
-                    </td>
+                      {/* OS */}
 
-                    {/* LOCATION */}
+                      <td
+                        className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                      >
+                        {pc.os}
+                      </td>
 
-                    <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                      <span className="inline-flex items-center gap-2">
-                        <MapPin size={15} className="text-violet-500" />
-                        {pc.location || '—'}
-                      </span>
-                    </td>
+                      {/* STATUS */}
 
-                    {/* STATUS */}
+                      <td className={cellClass}>
+                        <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                          Online
+                        </span>
+                      </td>
 
-                    <td className="px-5 py-4">
-                      <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400">
-                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                        Online
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                      {/* LAST SEEN */}
+
+                      <td
+                        className={`${cellClass} whitespace-nowrap`}
+                        title={lastSeen.full}
+                      >
+                        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          {lastSeen.date}
+                        </p>
+
+                        {lastSeen.time && (
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            {lastSeen.time}
+                          </p>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

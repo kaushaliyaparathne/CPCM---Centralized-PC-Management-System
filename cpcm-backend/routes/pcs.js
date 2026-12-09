@@ -17,33 +17,110 @@ router.use(authenticateToken);
 // ==================================================
 
 const PC_ID_LOCK = 'cpcm_pcs_display_id_lock';
+const MAX_SLOT = 6;
+
+const SYNC_RETRY_ATTEMPTS = 4;
+const SYNC_RETRY_DELAY_MS = 2500;
+const SYNC_TIMEOUT_MS = 45000;
+
+let manualSyncInProgress = false;
 
 // ==================================================
-// VALIDATE PC ID
+// HELPERS
 // ==================================================
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, ms) {
+    let timer;
+
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const error = new Error(
+                `MeshCentral sync timed out after ${Math.round(ms / 1000)} seconds.`
+            );
+            error.code = 'SYNC_TIMEOUT';
+            reject(error);
+        }, ms);
+    });
+
+    return Promise.race([promise, timeout]).finally(() => {
+        clearTimeout(timer);
+    });
+}
 
 function isValidId(id) {
     return /^[1-9]\d*$/.test(String(id));
 }
 
-// ==================================================
-// VALIDATE PC DETAILS
-// ==================================================
+// Accept both the new API field and the old frontend field.
+function getAssignedTable(body) {
+    if (body && Object.prototype.hasOwnProperty.call(body, 'assigned_table')) {
+        return body.assigned_table;
+    }
+
+    return body?.location;
+}
 
 function validatePCDetails(body) {
-    const { pc_name, ip_address, location, os } = body || {};
+    const assignedTable = getAssignedTable(body);
 
     return (
-        typeof pc_name === 'string' && !!pc_name.trim() &&
-        typeof ip_address === 'string' && !!ip_address.trim() &&
-        typeof location === 'string' && !!location.trim() &&
-        typeof os === 'string' && !!os.trim()
+        typeof body?.pc_name === 'string' &&
+        !!body.pc_name.trim() &&
+
+        typeof body?.ip_address === 'string' &&
+        !!body.ip_address.trim() &&
+
+        typeof assignedTable === 'string' &&
+        !!assignedTable.trim() &&
+
+        typeof body?.os === 'string' &&
+        !!body.os.trim()
     );
 }
 
-// ==================================================
-// CURRENT USER
-// ==================================================
+function parsePositionSlot(body) {
+    const provided =
+        !!body &&
+        Object.prototype.hasOwnProperty.call(body, 'position_slot');
+
+    if (!provided) {
+        return {
+            provided: false,
+            value: null,
+            error: null
+        };
+    }
+
+    const raw = body.position_slot;
+
+    if (raw === null || raw === undefined || raw === '') {
+        return {
+            provided: true,
+            value: null,
+            error: null
+        };
+    }
+
+    const slot = Number(raw);
+
+    if (!Number.isInteger(slot) || slot < 1 || slot > MAX_SLOT) {
+        return {
+            provided: true,
+            value: null,
+            error: `position_slot must be a whole number between 1 and ${MAX_SLOT}.`
+        };
+    }
+
+    return {
+        provided: true,
+        value: slot,
+        error: null
+    };
+}
 
 function getPerformedBy(req) {
     return (
@@ -88,6 +165,7 @@ async function recordActivity({
                 performed_by || 'CPCM Admin'
             ]
         );
+
     } catch (error) {
         console.error(
             'Activity logging failed:',
@@ -98,7 +176,6 @@ async function recordActivity({
 
 // ==================================================
 // DATABASE LOCK HELPERS
-// Serialize Add/Delete numbering operations.
 // ==================================================
 
 async function acquirePCNumberLock(connection) {
@@ -120,6 +197,7 @@ async function releasePCNumberLock(connection) {
             'SELECT RELEASE_LOCK(?)',
             [PC_ID_LOCK]
         );
+
     } catch (error) {
         console.error(
             'PC numbering lock release failed:',
@@ -130,14 +208,10 @@ async function releasePCNumberLock(connection) {
 
 // ==================================================
 // RESEQUENCE DISPLAY IDs
-//
-// Original pcs.id values NEVER change.
-// Only display_id is updated.
+// Original database IDs are never changed.
 // ==================================================
 
 async function resequenceDisplayIds(connection) {
-
-    // Get all PCs in their current display order.
     const [rows] = await connection.execute(
         `SELECT id
          FROM pcs
@@ -149,14 +223,11 @@ async function resequenceDisplayIds(connection) {
         return;
     }
 
-    // Temporarily make all display IDs negative.
-    // This avoids conflicts with the UNIQUE constraint.
     await connection.execute(
         `UPDATE pcs
          SET display_id = -display_id`
     );
 
-    // Assign 1, 2, 3, 4...
     for (let i = 0; i < rows.length; i++) {
         await connection.execute(
             `UPDATE pcs
@@ -172,6 +243,39 @@ async function resequenceDisplayIds(connection) {
 }
 
 // ==================================================
+// MESHCENTRAL SYNC WITH RETRY
+// ==================================================
+
+async function runDeviceSyncWithRetry() {
+    let result;
+
+    for (
+        let attempt = 1;
+        attempt <= SYNC_RETRY_ATTEMPTS;
+        attempt++
+    ) {
+        result = await withTimeout(
+            runDeviceSync(),
+            SYNC_TIMEOUT_MS
+        );
+
+        if (result?.busy !== true) {
+            return result;
+        }
+
+        console.log(
+            `MeshCentral sync busy (attempt ${attempt}/${SYNC_RETRY_ATTEMPTS}).`
+        );
+
+        if (attempt < SYNC_RETRY_ATTEMPTS) {
+            await sleep(SYNC_RETRY_DELAY_MS);
+        }
+    }
+
+    return result;
+}
+
+// ==================================================
 // GET ALL PCs
 // GET /api/pcs
 // ==================================================
@@ -184,7 +288,9 @@ router.get('/', async (req, res) => {
                 display_id,
                 pc_name,
                 ip_address,
-                location,
+                assigned_table,
+                assigned_table AS location,
+                position_slot,
                 os,
                 status,
                 last_seen
@@ -203,7 +309,8 @@ router.get('/', async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve PCs.'
+            message: 'Failed to retrieve PCs.',
+            error: error.message
         });
     }
 });
@@ -214,18 +321,26 @@ router.get('/', async (req, res) => {
 // ==================================================
 
 router.post('/', async (req, res) => {
-
     if (!validatePCDetails(req.body)) {
         return res.status(400).json({
             success: false,
             message:
-                'PC name, IP address, location and OS are required.'
+                'PC name, IP address, assigned table and OS are required.'
+        });
+    }
+
+    const slot = parsePositionSlot(req.body);
+
+    if (slot.error) {
+        return res.status(400).json({
+            success: false,
+            message: slot.error
         });
     }
 
     const cleanName = req.body.pc_name.trim();
     const cleanIP = req.body.ip_address.trim();
-    const cleanLocation = req.body.location.trim();
+    const cleanTable = getAssignedTable(req.body).trim();
     const cleanOS = req.body.os.trim();
 
     let connection;
@@ -235,14 +350,12 @@ router.post('/', async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Serialize simultaneous Add/Delete requests.
         await acquirePCNumberLock(connection);
         lockAcquired = true;
 
         await connection.beginTransaction();
         transactionStarted = true;
 
-        // Find the next available display number.
         const [numberRows] = await connection.execute(
             `SELECT COALESCE(MAX(display_id), 0) + 1 AS next_id
              FROM pcs`
@@ -250,22 +363,23 @@ router.post('/', async (req, res) => {
 
         const nextDisplayId = Number(numberRows[0].next_id);
 
-        // Register PC.
         const [result] = await connection.execute(
             `INSERT INTO pcs (
                 display_id,
                 pc_name,
                 ip_address,
-                location,
+                assigned_table,
+                position_slot,
                 os,
                 status
              )
-             VALUES (?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [
                 nextDisplayId,
                 cleanName,
                 cleanIP,
-                cleanLocation,
+                cleanTable,
+                slot.value,
                 cleanOS,
                 'unknown'
             ]
@@ -274,7 +388,6 @@ router.post('/', async (req, res) => {
         await connection.commit();
         transactionStarted = false;
 
-        // Activity log uses the original database ID.
         await recordActivity({
             pc_id: result.insertId,
             pc_name: cleanName,
@@ -289,16 +402,21 @@ router.post('/', async (req, res) => {
             success: true,
             message: 'PC registered successfully.',
             id: result.insertId,
-            display_id: nextDisplayId
+            display_id: nextDisplayId,
+            assigned_table: cleanTable,
+            location: cleanTable,
+            position_slot: slot.value
         });
 
     } catch (error) {
-
         if (connection && transactionStarted) {
             try {
                 await connection.rollback();
             } catch (rollbackError) {
-                console.error('Add PC rollback error:', rollbackError);
+                console.error(
+                    'Add PC rollback error:',
+                    rollbackError
+                );
             }
         }
 
@@ -318,7 +436,6 @@ router.post('/', async (req, res) => {
         });
 
     } finally {
-
         if (connection) {
             if (lockAcquired) {
                 await releasePCNumberLock(connection);
@@ -349,13 +466,22 @@ router.put('/:id', async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message:
-                    'PC name, IP address, location and OS are required.'
+                    'PC name, IP address, assigned table and OS are required.'
+            });
+        }
+
+        const slot = parsePositionSlot(req.body);
+
+        if (slot.error) {
+            return res.status(400).json({
+                success: false,
+                message: slot.error
             });
         }
 
         const cleanName = req.body.pc_name.trim();
         const cleanIP = req.body.ip_address.trim();
-        const cleanLocation = req.body.location.trim();
+        const cleanTable = getAssignedTable(req.body).trim();
         const cleanOS = req.body.os.trim();
 
         const [existingRows] = await db.query(
@@ -364,7 +490,8 @@ router.put('/:id', async (req, res) => {
                 display_id,
                 pc_name,
                 ip_address,
-                location,
+                assigned_table,
+                position_slot,
                 os
              FROM pcs
              WHERE id = ?`,
@@ -379,7 +506,6 @@ router.put('/:id', async (req, res) => {
         }
 
         const oldPC = existingRows[0];
-
         const changes = [];
 
         if (oldPC.pc_name !== cleanName) {
@@ -390,12 +516,23 @@ router.put('/:id', async (req, res) => {
             changes.push('IP address');
         }
 
-        if (oldPC.location !== cleanLocation) {
-            changes.push('location');
+        const tableChanged =
+            oldPC.assigned_table !== cleanTable;
+
+        if (tableChanged) {
+            changes.push('assigned table');
         }
 
         if (oldPC.os !== cleanOS) {
             changes.push('operating system');
+        }
+
+        let finalSlot = oldPC.position_slot;
+
+        if (slot.provided) {
+            finalSlot = slot.value;
+        } else if (tableChanged) {
+            finalSlot = null;
         }
 
         await db.query(
@@ -403,13 +540,15 @@ router.put('/:id', async (req, res) => {
              SET
                 pc_name = ?,
                 ip_address = ?,
-                location = ?,
+                assigned_table = ?,
+                position_slot = ?,
                 os = ?
              WHERE id = ?`,
             [
                 cleanName,
                 cleanIP,
-                cleanLocation,
+                cleanTable,
+                finalSlot,
                 cleanOS,
                 id
             ]
@@ -431,7 +570,10 @@ router.put('/:id', async (req, res) => {
             success: true,
             message: 'PC details updated successfully.',
             id: Number(id),
-            display_id: oldPC.display_id
+            display_id: oldPC.display_id,
+            assigned_table: cleanTable,
+            location: cleanTable,
+            position_slot: finalSlot
         });
 
     } catch (error) {
@@ -446,7 +588,8 @@ router.put('/:id', async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: 'Failed to update PC.'
+            message: 'Failed to update PC.',
+            error: error.message
         });
     }
 });
@@ -457,7 +600,6 @@ router.put('/:id', async (req, res) => {
 // ==================================================
 
 router.delete('/:id', async (req, res) => {
-
     const pcId = Number(req.params.id);
 
     if (!Number.isSafeInteger(pcId) || pcId <= 0) {
@@ -474,14 +616,12 @@ router.delete('/:id', async (req, res) => {
     try {
         connection = await db.getConnection();
 
-        // Prevent another Add/Delete during resequencing.
         await acquirePCNumberLock(connection);
         lockAcquired = true;
 
         await connection.beginTransaction();
         transactionStarted = true;
 
-        // Get the original PC record.
         const [rows] = await connection.execute(
             `SELECT
                 id,
@@ -508,12 +648,10 @@ router.delete('/:id', async (req, res) => {
         const pc = rows[0];
         const nodeId = pc.meshcentral_node_id;
 
-        // Remove linked MeshCentral device if available.
         if (nodeId) {
             await removeMeshCentralDevice(nodeId);
         }
 
-        // Delete using the original database ID.
         const [deleteResult] = await connection.execute(
             `DELETE FROM pcs
              WHERE id = ?`,
@@ -526,14 +664,11 @@ router.delete('/:id', async (req, res) => {
             );
         }
 
-        // Reassign display IDs: 1, 2, 3, 4...
         await resequenceDisplayIds(connection);
 
-        // Commit deletion and resequencing together.
         await connection.commit();
         transactionStarted = false;
 
-        // Activity logging after successful commit.
         await recordActivity({
             pc_id: pc.id,
             pc_name: pc.pc_name,
@@ -546,9 +681,8 @@ router.delete('/:id', async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: nodeId
-                ? 'PC successfully deleted from CPCM Database and MeshCentral. Display IDs updated.'
-                : 'PC successfully deleted from CPCM Database. Display IDs updated.',
+            message:
+                'PC deleted successfully from CPCM Database. Display IDs updated.',
             deletedPC: {
                 id: pc.id,
                 display_id: pc.display_id,
@@ -560,7 +694,6 @@ router.delete('/:id', async (req, res) => {
         });
 
     } catch (error) {
-
         if (connection && transactionStarted) {
             try {
                 await connection.rollback();
@@ -592,7 +725,6 @@ router.delete('/:id', async (req, res) => {
         });
 
     } finally {
-
         if (connection) {
             if (lockAcquired) {
                 await releasePCNumberLock(connection);
@@ -609,32 +741,54 @@ router.delete('/:id', async (req, res) => {
 // ==================================================
 
 router.post('/sync-meshcentral', async (req, res) => {
+    if (manualSyncInProgress) {
+        return res.status(409).json({
+            success: false,
+            busy: true,
+            message:
+                'A manual synchronization is already in progress. Please wait a moment.'
+        });
+    }
+
+    manualSyncInProgress = true;
+
     try {
         console.log(
             '\nManual MeshCentral synchronization requested.'
         );
 
-        const result = await runDeviceSync();
+        const result = await runDeviceSyncWithRetry();
 
-        if (result.skipped) {
+        if (result?.busy === true) {
             return res.status(409).json({
+                ...result,
                 success: false,
                 message:
-                    'Synchronization is already running. Please try again shortly.',
-                ...result
+                    'Synchronization is still running in the background. ' +
+                    'Wait about a minute and try again. If this keeps ' +
+                    'happening, restart the CPCM backend.'
             });
         }
 
         console.log('MeshCentral sync result:', result);
 
         return res.json({
+            ...result,
             success: true,
-            message: 'MeshCentral synchronization completed.',
-            ...result
+            message: 'MeshCentral synchronization completed.'
         });
 
     } catch (error) {
         console.error('MeshCentral sync error:', error);
+
+        if (error?.code === 'SYNC_TIMEOUT') {
+            return res.status(504).json({
+                success: false,
+                message:
+                    'MeshCentral did not respond in time. Check that MeshCentral is running, then try again.',
+                error: error.message
+            });
+        }
 
         return res.status(500).json({
             success: false,
@@ -642,6 +796,9 @@ router.post('/sync-meshcentral', async (req, res) => {
                 'Failed to synchronize MeshCentral devices.',
             error: error?.message || String(error)
         });
+
+    } finally {
+        manualSyncInProgress = false;
     }
 });
 

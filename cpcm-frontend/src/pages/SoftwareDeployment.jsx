@@ -1,4 +1,3 @@
-
 import {
   useCallback,
   useEffect,
@@ -249,6 +248,67 @@ function getPCIconStyle(status) {
   return 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'
 }
 
+// Return the first non-empty value found in a list of possible keys
+function pickValue(item, keys) {
+  for (const key of keys) {
+    const value = item?.[key]
+
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return value
+    }
+  }
+
+  return null
+}
+
+function padNumber(value) {
+  return String(value).padStart(2, '0')
+}
+
+// "1" -> "Table 01", "Table 1" -> "Table 1", "Lab A" -> "Lab A"
+function formatLocation(value) {
+  if (value === null || value === undefined || value === '') return null
+
+  const text = String(value).trim()
+
+  return /^\d+$/.test(text) ? `Table ${padNumber(text)}` : text
+}
+
+// "1" -> "Slot 01", "Slot 2" -> "Slot 2"
+function formatSlot(value) {
+  if (value === null || value === undefined || value === '') return null
+
+  const text = String(value).trim()
+
+  return /^\d+$/.test(text) ? `Slot ${padNumber(text)}` : text
+}
+
+function getPCInfo(pc) {
+  return {
+    ip: pickValue(pc, ['ip_address', 'ip']),
+    location: formatLocation(
+      pickValue(pc, ['location', 'table', 'table_no', 'table_number', 'lab', 'room']),
+    ),
+    slot: formatSlot(
+      pickValue(pc, [
+        'position',
+        'slot',
+        'slot_no',
+        'slot_number',
+        'position_slot',
+        'seat',
+      ]),
+    ),
+    os: pickValue(pc, [
+      'os',
+      'operating_system',
+      'os_name',
+      'os_version',
+      'os_info',
+    ]),
+  }
+}
+
 function getTargetId(item) {
   return item.target_id ?? item.id ?? null
 }
@@ -452,17 +512,17 @@ function PCStatusBadge({ status }) {
       ? badgeStyles.red
       : badgeStyles.amber
 
-  const label = isOnline
-    ? 'Online'
-    : isOffline
-      ? 'Offline'
-      : 'Unknown'
+  const label = isOnline ? 'Online' : isOffline ? 'Offline' : 'Unknown'
 
   return (
     <span
       className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${style}`}
     >
-      <span className="h-2 w-2 rounded-full bg-current opacity-70" />
+      <span
+        className={`h-2 w-2 rounded-full bg-current ${
+          isOnline ? 'animate-pulse' : 'opacity-70'
+        }`}
+      />
       {label}
     </span>
   )
@@ -564,6 +624,7 @@ function SoftwareDeployment({
   const [selectedPCs, setSelectedPCs] = useState([])
   const [selectedSoftware, setSelectedSoftware] = useState('')
   const [pcSearch, setPCSearch] = useState('')
+  const [pcFilter, setPCFilter] = useState('all')
 
   // History filters
   const [histFilter, setHistFilter] = useState('all')
@@ -1111,18 +1172,40 @@ function SoftwareDeployment({
   // PC selection
   // --------------------------------------------------
 
+  const pcStatusCounts = useMemo(
+    () => ({
+      all: pcs.length,
+      online: pcs.filter((pc) => normalizePCStatus(pc.status) === 'online')
+        .length,
+      offline: pcs.filter((pc) => normalizePCStatus(pc.status) === 'offline')
+        .length,
+    }),
+    [pcs],
+  )
+
   const filteredPCs = useMemo(() => {
     const search = pcSearch.toLowerCase().trim()
 
-    if (!search) return pcs
+    return pcs.filter((pc) => {
+      const status = normalizePCStatus(pc.status)
 
-    return pcs.filter(
-      (pc) =>
+      if (pcFilter === 'online' && status !== 'online') return false
+      if (pcFilter === 'offline' && status !== 'offline') return false
+
+      if (!search) return true
+
+      // Search across every field of the PC
+      return (
         getPCName(pc).toLowerCase().includes(search) ||
-        String(pc.ip_address || '').toLowerCase().includes(search) ||
-        String(pc.location || '').toLowerCase().includes(search),
-    )
-  }, [pcs, pcSearch])
+        Object.values(pc).some(
+          (value) =>
+            value !== null &&
+            typeof value !== 'object' &&
+            String(value).toLowerCase().includes(search),
+        )
+      )
+    })
+  }, [pcs, pcSearch, pcFilter])
 
   const allVisibleSelected =
     filteredPCs.length > 0 &&
@@ -1149,6 +1232,16 @@ function SoftwareDeployment({
       setSelectedPCs((previous) => [...new Set([...previous, ...visibleIds])])
     }
   }
+
+  const selectOnlinePCs = () => {
+    const onlineIds = pcs
+      .filter((pc) => normalizePCStatus(pc.status) === 'online')
+      .map((pc) => String(pc.id))
+
+    setSelectedPCs(onlineIds)
+  }
+
+  const clearPCSelection = () => setSelectedPCs([])
 
   // --------------------------------------------------
   // Deploy software
@@ -1288,9 +1381,7 @@ function SoftwareDeployment({
   // Statistics
   // --------------------------------------------------
 
-  const onlinePCCount = pcs.filter(
-    (pc) => normalizePCStatus(pc.status) === 'online',
-  ).length
+  const onlinePCCount = pcStatusCounts.online
 
   const statusCounts = {
     pending: requests.filter((item) => isPending(item.status)).length,
@@ -1868,7 +1959,7 @@ function SoftwareDeployment({
 
           {/* Target computers */}
           <div>
-            <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="mb-4 flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
               <div>
                 <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                   Target Computers
@@ -1882,8 +1973,51 @@ function SoftwareDeployment({
               <SearchBox
                 value={pcSearch}
                 onChange={(event) => setPCSearch(event.target.value)}
-                placeholder="Search PC, IP or location..."
+                placeholder="Search PC, IP, location, slot or OS..."
               />
+            </div>
+
+            {/* PC toolbar */}
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <FilterTabs
+                value={pcFilter}
+                onChange={setPCFilter}
+                options={[
+                  { value: 'all', label: 'All', count: pcStatusCounts.all },
+                  {
+                    value: 'online',
+                    label: 'Online',
+                    count: pcStatusCounts.online,
+                  },
+                  {
+                    value: 'offline',
+                    label: 'Offline',
+                    count: pcStatusCounts.offline,
+                  },
+                ]}
+              />
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={selectOnlinePCs}
+                  disabled={pcStatusCounts.online === 0}
+                  className={smallBlue}
+                >
+                  <CheckCircle2 size={13} />
+                  Select all online
+                </button>
+
+                <button
+                  type="button"
+                  onClick={clearPCSelection}
+                  disabled={selectedPCs.length === 0}
+                  className={smallRose}
+                >
+                  <X size={13} />
+                  Clear selection
+                </button>
+              </div>
             </div>
 
             {pcsLoading ? (
@@ -1896,10 +2030,10 @@ function SoftwareDeployment({
               </div>
             ) : (
               <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-                <table className="w-full min-w-[650px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[900px] border-collapse text-left text-sm">
                   <thead className={theadClass}>
                     <tr>
-                      <th scope="col" className="w-12 px-5 py-4">
+                      <th scope="col" className="w-14 px-5 py-4">
                         <input
                           type="checkbox"
                           checked={allVisibleSelected}
@@ -1912,6 +2046,8 @@ function SoftwareDeployment({
                       <th scope="col" className={thClass}>PC Name</th>
                       <th scope="col" className={thClass}>IP Address</th>
                       <th scope="col" className={thClass}>Location</th>
+                      <th scope="col" className={thClass}>Position (Slot)</th>
+                      <th scope="col" className={thClass}>OS</th>
                       <th scope="col" className={thClass}>Status</th>
                     </tr>
                   </thead>
@@ -1920,6 +2056,7 @@ function SoftwareDeployment({
                     {filteredPCs.map((pc) => {
                       const isSelected = selectedPCs.includes(String(pc.id))
                       const status = normalizePCStatus(pc.status)
+                      const info = getPCInfo(pc)
 
                       return (
                         <tr
@@ -1931,7 +2068,7 @@ function SoftwareDeployment({
                               : 'hover:bg-blue-50/50 dark:hover:bg-slate-700/40'
                           }`}
                         >
-                          <td className="px-5 py-4">
+                          <td className="px-5 py-5">
                             <input
                               type="checkbox"
                               checked={isSelected}
@@ -1942,27 +2079,61 @@ function SoftwareDeployment({
                             />
                           </td>
 
-                          <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
-                            <div className="flex items-center gap-3">
+                          {/* PC name */}
+                          <td className="px-5 py-5">
+                            <div className="flex items-center gap-4">
                               <span
-                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
+                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${getPCIconStyle(status)}`}
                               >
-                                <Monitor size={18} strokeWidth={1.8} />
+                                <Monitor size={21} strokeWidth={1.8} />
                               </span>
 
-                              {getPCName(pc)}
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                                  {getPCName(pc)}
+                                </p>
+
+                                <p className="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                                  ID: {pc.id}
+                                </p>
+                              </div>
                             </div>
                           </td>
 
-                          <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                            {pc.ip_address || '—'}
+                          {/* IP */}
+                          <td className="whitespace-nowrap px-5 py-5 text-slate-500 dark:text-slate-400">
+                            {info.ip || '—'}
                           </td>
 
-                          <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                            {pc.location || '—'}
+                          {/* Location */}
+                          <td className="px-5 py-5">
+                            {info.location ? (
+                              <span className="inline-flex whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300">
+                                {info.location}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
                           </td>
 
-                          <td className="px-5 py-4">
+                          {/* Slot */}
+                          <td className="px-5 py-5">
+                            {info.slot ? (
+                              <span className="inline-flex whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300">
+                                {info.slot}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+
+                          {/* OS */}
+                          <td className="px-5 py-5 text-slate-500 dark:text-slate-400">
+                            {info.os || '—'}
+                          </td>
+
+                          {/* Status */}
+                          <td className="px-5 py-5">
                             <PCStatusBadge status={status} />
                           </td>
                         </tr>
@@ -1972,7 +2143,7 @@ function SoftwareDeployment({
                     {filteredPCs.length === 0 && (
                       <tr>
                         <td
-                          colSpan={5}
+                          colSpan={7}
                           className="px-5 py-8 text-center text-sm text-slate-400 dark:text-slate-500"
                         >
                           No matching computers found.

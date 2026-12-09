@@ -1,5 +1,8 @@
-
 'use strict';
+
+// ==================================================
+// CPCM WELCOME NOTIFICATION SETTINGS
+// ==================================================
 
 const WELCOME_TITLE = 'CPCM System';
 
@@ -11,13 +14,70 @@ const COMMAND_TIMEOUT = 30000;
 const REMOTE_SCRIPT_DIR = 'C:\\ProgramData\\CPCM';
 const REMOTE_SCRIPT_FILE = 'welcome-notification.ps1';
 
+// ==================================================
+// DATABASE
+// ==================================================
+
+const db = require('./db');
+
+// ==================================================
+// POWERSHELL HELPERS
+// ==================================================
+
 function psQuote(value) {
     return "'" + String(value).replace(/'/g, "''") + "'";
 }
 
 function encodePowerShell(script) {
-    return Buffer.from(script, 'utf16le').toString('base64');
+    return Buffer
+        .from(script, 'utf16le')
+        .toString('base64');
 }
+
+// ==================================================
+// IPV4 VALIDATION
+// ==================================================
+
+function isValidIPv4(ip) {
+    if (typeof ip !== 'string') {
+        return false;
+    }
+
+    const value = ip.trim();
+    const parts = value.split('.');
+
+    if (parts.length !== 4) {
+        return false;
+    }
+
+    const valid = parts.every(part => {
+        if (!/^\d+$/.test(part)) {
+            return false;
+        }
+
+        const number = Number(part);
+
+        return number >= 0 && number <= 255;
+    });
+
+    if (!valid) {
+        return false;
+    }
+
+    if (
+        value.startsWith('127.') ||
+        value.startsWith('169.254.') ||
+        value === '0.0.0.0'
+    ) {
+        return false;
+    }
+
+    return true;
+}
+
+// ==================================================
+// CREATE WELCOME NOTIFICATION SCRIPT
+// ==================================================
 
 function createNotificationScript() {
     return String.raw`
@@ -38,6 +98,7 @@ try {
     $notify.BalloonTipTitle = $title
     $notify.BalloonTipText = $message
     $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+
     $notify.ShowBalloonTip(10000)
 
     [System.Windows.Forms.MessageBox]::Show(
@@ -55,6 +116,10 @@ finally {
 }
 `;
 }
+
+// ==================================================
+// CREATE REMOTE NOTIFICATION SCRIPT
+// ==================================================
 
 function createRemoteScript(taskName, encodedNotification) {
     return String.raw`
@@ -122,6 +187,10 @@ catch {
 `;
 }
 
+// ==================================================
+// SEND WELCOME NOTIFICATION
+// ==================================================
+
 async function sendWelcomeNotification(session, nodeId, pcName) {
     try {
         if (!session) {
@@ -144,18 +213,24 @@ async function sendWelcomeNotification(session, nodeId, pcName) {
 
         const taskName = `CPCM-Welcome-${safeNodeId}`;
 
-        const notificationScript = createNotificationScript();
-        const encodedNotification = encodePowerShell(notificationScript);
+        const notificationScript =
+            createNotificationScript();
+
+        const encodedNotification =
+            encodePowerShell(notificationScript);
 
         const remoteScript = createRemoteScript(
             taskName,
             encodedNotification
         );
 
-        const encodedCommand = encodePowerShell(remoteScript);
+        const encodedCommand =
+            encodePowerShell(remoteScript);
 
         const remoteCommand =
-            'powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' +
+            'powershell.exe -NoProfile ' +
+            '-ExecutionPolicy Bypass ' +
+            '-EncodedCommand ' +
             encodedCommand;
 
         console.log(
@@ -194,12 +269,10 @@ async function sendWelcomeNotification(session, nodeId, pcName) {
 }
 
 // ==================================================
-// MESHCENTRAL SESSION
+// CREATE MESHCENTRAL SESSION
 // ==================================================
 
 async function createSession() {
-    const { Session } = require('libmeshctrl');
-
     const url = process.env.MESHCENTRAL_URL;
     const user = process.env.MESHCENTRAL_USER;
     const password = process.env.MESHCENTRAL_PASSWORD;
@@ -210,52 +283,130 @@ async function createSession() {
         );
     }
 
+    const { Session } = require('libmeshctrl');
+
     return await Session.create(url, {
         user,
         password,
         ...(process.env.MESHCENTRAL_DOMAIN
-            ? { domain: process.env.MESHCENTRAL_DOMAIN }
+            ? {
+                domain: process.env.MESHCENTRAL_DOMAIN
+            }
             : {})
     });
 }
 
+// ==================================================
+// BACKUP SYNC MODULE LOADER
+//
+// The real synchronization code lives in meshcentral-backup.js.
+// That module keeps its own "busy" state. If one sync hangs, that
+// state can stay "busy" forever and every later sync is refused.
+//
+// To recover automatically, this loader tracks the sync calls that
+// have not finished yet. When one has been running longer than
+// SYNC_STUCK_AFTER_MS, the backup module is reloaded from disk,
+// which gives it a fresh (not busy) state.
+//
+// SYNC_STUCK_AFTER_MS must be larger than the sync timeout in
+// meshcentral-events.js (40 seconds).
+// ==================================================
+
+const BACKUP_MODULE = './meshcentral-backup';
+
+const SYNC_STUCK_AFTER_MS =
+    Number(process.env.MESHCENTRAL_SYNC_STUCK_MS) || 45 * 1000;
+
+// Sync calls that have started but not finished: id -> start time.
+const inFlightSyncs = new Map();
+let nextSyncId = 0;
+
+function loadBackupModule(forceReload = false) {
+    if (forceReload) {
+        try {
+            delete require.cache[require.resolve(BACKUP_MODULE)];
+        } catch (error) {
+            console.error(
+                '[CPCM SYNC] Could not clear module cache:',
+                error.message
+            );
+        }
+    }
+
+    return require(BACKUP_MODULE);
+}
+
+function hasStuckSync() {
+    const now = Date.now();
+
+    for (const startedAt of inFlightSyncs.values()) {
+        if (now - startedAt > SYNC_STUCK_AFTER_MS) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 // ==================================================
-// SYNC MESHCENTRAL DEVICES
+// MANUAL MESHCENTRAL SYNC
 // ==================================================
 
 async function syncMeshCentralDevices() {
-    const backupSync = require('./meshcentral-backup');
+    let forceReload = false;
 
-    return await backupSync.syncMeshCentralDevices();
+    if (hasStuckSync()) {
+        console.warn(
+            '[CPCM SYNC] A previous synchronization looks stuck. ' +
+            'Reloading the sync module to release its lock.'
+        );
+
+        inFlightSyncs.clear();
+        forceReload = true;
+    }
+
+    const backupSync = loadBackupModule(forceReload);
+
+    if (
+        !backupSync ||
+        typeof backupSync.syncMeshCentralDevices !== 'function'
+    ) {
+        throw new Error(
+            'meshcentral-backup.js must export syncMeshCentralDevices()'
+        );
+    }
+
+    const syncId = ++nextSyncId;
+    inFlightSyncs.set(syncId, Date.now());
+
+    try {
+        return await backupSync.syncMeshCentralDevices();
+    } finally {
+        inFlightSyncs.delete(syncId);
+    }
 }
 
-
 // ==================================================
-// VALIDATE IPV4
+// AUTOMATIC IPV4 REFRESH
 // ==================================================
 
-function isValidIPv4(ip) {
-    if (typeof ip !== 'string') return false;
+async function refreshAllDeviceIPs() {
+    const backupSync = loadBackupModule();
 
-    const value = ip.trim();
+    if (
+        !backupSync ||
+        typeof backupSync.refreshAllDeviceIPs !== 'function'
+    ) {
+        throw new Error(
+            'meshcentral-backup.js must export refreshAllDeviceIPs()'
+        );
+    }
 
-    const parts = value.split('.');
-
-    if (parts.length !== 4) return false;
-
-    return parts.every(part => {
-        if (!/^\d+$/.test(part)) return false;
-
-        const number = Number(part);
-
-        return number >= 0 && number <= 255;
-    });
+    return await backupSync.refreshAllDeviceIPs();
 }
 
-
 // ==================================================
-// REFRESH DEVICE IP
+// REFRESH SINGLE DEVICE IP
 // ==================================================
 
 async function refreshDeviceIP(nodeId, session) {
@@ -266,21 +417,47 @@ async function refreshDeviceIP(nodeId, session) {
         };
     }
 
-    const db = require('./db');
-
     try {
-        const result = await session.device_info(nodeId);
+        // Confirm that this PC is already registered.
+        const [registeredPCs] = await db.query(
+            `SELECT id, pc_name, ip_address
+             FROM pcs
+             WHERE meshcentral_node_id = ?
+             LIMIT 1`,
+            [String(nodeId)]
+        );
 
-        const node = result?.node;
-
-        if (!node) {
+        if (registeredPCs.length === 0) {
             return {
                 success: false,
                 reason: 'not_registered'
             };
         }
 
-        if (node.conn === 0) {
+        const pc = registeredPCs[0];
+
+        // Get device information from MeshCentral.
+        const response = await session.device_info(nodeId);
+
+        const node =
+            response?.node ||
+            response?.device ||
+            response;
+
+        if (!node || typeof node !== 'object') {
+            return {
+                success: false,
+                reason: 'not_registered'
+            };
+        }
+
+        // Do not run IP update when MeshCentral
+        // explicitly confirms that the agent is offline.
+        if (
+            node.conn !== undefined &&
+            node.conn !== null &&
+            Number(node.conn) === 0
+        ) {
             return {
                 success: false,
                 reason: 'agent_offline'
@@ -291,7 +468,8 @@ async function refreshDeviceIP(nodeId, session) {
             node.host,
             node.ip,
             node.address,
-            node.lastaddr
+            node.lastaddr,
+            node.defaultRouteIp
         ];
 
         const ipAddress = possibleIPs.find(isValidIPv4);
@@ -303,20 +481,40 @@ async function refreshDeviceIP(nodeId, session) {
             };
         }
 
-        await db.promise().query(
+        if (ipAddress === pc.ip_address) {
+            return {
+                success: true,
+                unchanged: true,
+                nodeId,
+                pcName: pc.pc_name,
+                ipAddress
+            };
+        }
+
+        // Update only the IP of the existing registered PC.
+        const [updateResult] = await db.query(
             `UPDATE pcs
              SET ip_address = ?
-             WHERE meshcentral_node_id = ?`,
-            [ipAddress, nodeId]
+             WHERE id = ?
+               AND meshcentral_node_id = ?`,
+            [
+                ipAddress,
+                pc.id,
+                String(nodeId)
+            ]
         );
 
-        console.log(
-            `PC IP updated: ${node.name || nodeId} -> ${ipAddress}`
-        );
+        if (updateResult.affectedRows > 0) {
+            console.log(
+                `[CPCM IP] ${pc.pc_name}: ` +
+                `${pc.ip_address || 'Unknown'} -> ${ipAddress}`
+            );
+        }
 
         return {
             success: true,
             nodeId,
+            pcName: pc.pc_name,
             ipAddress
         };
 
@@ -331,13 +529,23 @@ async function refreshDeviceIP(nodeId, session) {
             };
         }
 
+        console.error(
+            `[CPCM IP] Failed for ${nodeId}:`,
+            error.message
+        );
+
         throw error;
     }
 }
 
+// ==================================================
+// MODULE EXPORTS
+// ==================================================
+
 module.exports = {
     createSession,
     syncMeshCentralDevices,
+    refreshAllDeviceIPs,
     refreshDeviceIP,
     sendWelcomeNotification
 };

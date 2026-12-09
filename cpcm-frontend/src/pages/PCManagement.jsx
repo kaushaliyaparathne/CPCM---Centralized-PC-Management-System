@@ -4,7 +4,6 @@ import {
   Monitor,
   Search,
   MonitorCheck,
-  MapPin,
   Trash2,
   Pencil,
   MonitorX,
@@ -26,6 +25,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   Info,
+  LayoutGrid,
 } from 'lucide-react'
 
 import { useAlert } from '../context/AlertContext'
@@ -44,12 +44,103 @@ const SYNC_URL = `${API_URL}/sync-meshcentral`
 
 const AUTO_REFRESH_MS = 5000
 
+const NOT_ASSIGNED = 'Not assigned'
+
+// ==================================================
+// SHARED TABLE MANAGEMENT CONFIGURATION
+// (keep these identical to TableManagement.jsx)
+// ==================================================
+
+const TABLES_STORAGE_KEY = 'cpcm-lab-tables'
+const DEFAULT_LOCATION = 'Computer Lab 01'
+const TABLE_CAPACITY = 6
+
+const DEFAULT_TABLES = Array.from({ length: 8 }, (_, index) => ({
+  id: String(index + 1),
+  name: `Table ${String(index + 1).padStart(2, '0')}`,
+}))
+
+const SLOT_NUMBERS = Array.from({ length: TABLE_CAPACITY }, (_, i) => i + 1)
+
+// Same tables that Table Management saves (add / rename / delete).
+function readSavedTables() {
+  try {
+    const saved = localStorage.getItem(TABLES_STORAGE_KEY)
+
+    if (!saved) return DEFAULT_TABLES
+
+    const parsed = JSON.parse(saved)
+
+    const valid =
+      Array.isArray(parsed) &&
+      parsed.every(
+        (table) =>
+          table &&
+          table.id !== undefined &&
+          typeof table.name === 'string' &&
+          table.name.trim().length > 0
+      )
+
+    return valid ? parsed : DEFAULT_TABLES
+  } catch {
+    return DEFAULT_TABLES
+  }
+}
+
+function nameKey(value) {
+  return String(value || '').trim().toLowerCase()
+}
+
+function isValidSlot(value) {
+  const slot = Number(value)
+
+  return (
+    value !== null &&
+    value !== undefined &&
+    value !== '' &&
+    Number.isInteger(slot) &&
+    slot >= 1 &&
+    slot <= TABLE_CAPACITY
+  )
+}
+
+// Same logic as Table Management: a PC sits in the slot saved in the
+// database (position_slot). PCs without a valid/unique slot take the first
+// free slots. This is why both pages always show the same slot.
+function resolveSlots(assignedPCs) {
+  const slots = Array(TABLE_CAPACITY).fill(null)
+  const unplaced = []
+
+  assignedPCs.forEach((pc) => {
+    const raw = pc.position_slot
+
+    if (isValidSlot(raw) && !slots[Number(raw) - 1]) {
+      slots[Number(raw) - 1] = pc
+    } else {
+      unplaced.push(pc)
+    }
+  })
+
+  unplaced.forEach((pc) => {
+    const freeIndex = slots.findIndex((item) => !item)
+
+    if (freeIndex !== -1) slots[freeIndex] = pc
+  })
+
+  return slots
+}
+
+// PC Name, IP Address and OS are only displayed (they come from MeshCentral).
 const EMPTY_FORM = {
   pc_name: '',
   ip_address: '',
-  location: '',
-  os: 'Windows 11',
+  os: '',
+  table_id: '',
+  slot_number: '',
 }
+
+const readOnlyClass =
+  'w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm text-slate-500 outline-none dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-400'
 
 // ==================================================
 // API HELPERS
@@ -129,9 +220,18 @@ function getHardwareObject(result) {
   )
 }
 
+// ==================================================
+// SLOT LABEL
+// ==================================================
+
+function getSlotLabel(pc = {}) {
+  return isValidSlot(pc.position_slot)
+    ? `Slot ${String(Number(pc.position_slot)).padStart(2, '0')}`
+    : NOT_ASSIGNED
+}
+
 // Normalize PC details received from different API field names.
-// NOTE: `id` (database primary key) and `display_id` are kept untouched
-// through the `...pc` spread.
+// `id` (database primary key) and `display_id` are kept untouched.
 function normalizePC(pc = {}) {
   return {
     ...pc,
@@ -150,12 +250,14 @@ function normalizePC(pc = {}) {
       pc.ipaddress ||
       'Not available',
 
+    // The backend keeps the legacy `location` field, but the UI treats it as
+    // the assigned table number. The old default lab name is not a table.
     location:
-      pc.location ||
-      pc.department ||
-      pc.table_name ||
-      pc.table ||
-      'Not assigned',
+      !pc.location || nameKey(pc.location) === nameKey(DEFAULT_LOCATION)
+        ? NOT_ASSIGNED
+        : String(pc.location).trim(),
+
+    slot_label: getSlotLabel(pc),
 
     os:
       pc.os ||
@@ -168,16 +270,6 @@ function normalizePC(pc = {}) {
 // ==================================================
 // DISPLAY ID HELPER
 // ==================================================
-//
-// `id`         -> original database primary key (used for Edit, Delete,
-//                 Hardware, Sync). Never changed.
-// `display_id` -> number shown in the table: 1, 2, 3, 4 ...
-//
-// If the backend already returns a valid, unique `display_id` for every PC,
-// that value is used. Otherwise the frontend numbers the PCs sequentially
-// (ordered by the database id), so deleting a PC never leaves a gap.
-// Numbering is done on the FULL list, so searching/filtering never
-// changes a PC's Display ID.
 
 function assignDisplayIds(list) {
   const items = Array.isArray(list) ? list : []
@@ -228,6 +320,8 @@ const primaryButton =
 const secondaryButton =
   'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
 
+const cellClass = 'px-3 py-2.5 align-middle'
+
 // ==================================================
 // STATUS HELPERS
 // ==================================================
@@ -267,7 +361,6 @@ function getStatus(value) {
   }
 }
 
-// Single-line format (used in places where one line is enough).
 function formatLastSeen(value) {
   if (!value) return 'Never'
 
@@ -278,11 +371,8 @@ function formatLastSeen(value) {
     : date.toLocaleString()
 }
 
-// Two-part format for the table: date on top, time below.
-// Example: { date: '19 Nov 2026', time: '03:20:15 PM' }
-// The real values always come from the Last Seen value in the database.
 function formatLastSeenParts(value) {
-  if (!value) return { date: 'Never', time: '' }
+  if (!value) return { date: 'Never', time: '', full: 'Never' }
 
   const date = new Date(value)
 
@@ -293,6 +383,7 @@ function formatLastSeenParts(value) {
     return {
       date: datePart || raw,
       time: rest.join(' ').slice(0, 11),
+      full: raw,
     }
   }
 
@@ -300,7 +391,6 @@ function formatLastSeenParts(value) {
     date: date.toLocaleDateString('en-GB', {
       day: '2-digit',
       month: 'short',
-      year: 'numeric',
     }),
     time: date.toLocaleTimeString('en-US', {
       hour: '2-digit',
@@ -308,6 +398,7 @@ function formatLastSeenParts(value) {
       second: '2-digit',
       hour12: true,
     }),
+    full: date.toLocaleString(),
   }
 }
 
@@ -324,9 +415,7 @@ function formatPercent(value) {
 
   const number = Number(value)
 
-  return Number.isFinite(number)
-    ? `${number.toFixed(1)}%`
-    : '—'
+  return Number.isFinite(number) ? `${number.toFixed(1)}%` : '—'
 }
 
 function clampPercent(value) {
@@ -334,9 +423,7 @@ function clampPercent(value) {
 
   const number = Number(value)
 
-  return Number.isFinite(number)
-    ? Math.min(100, Math.max(0, number))
-    : 0
+  return Number.isFinite(number) ? Math.min(100, Math.max(0, number)) : 0
 }
 
 function formatUptime(system = {}) {
@@ -360,6 +447,23 @@ function StatusBadge({ status }) {
     >
       <span className={`h-2 w-2 rounded-full ${item.dot}`} />
       {item.label}
+    </span>
+  )
+}
+
+function SlotBadge({ label }) {
+  const assigned = label !== NOT_ASSIGNED
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-semibold ${
+        assigned
+          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+          : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-600 dark:bg-slate-700/40 dark:text-slate-400'
+      }`}
+    >
+      <LayoutGrid size={13} className="shrink-0" />
+      {label}
     </span>
   )
 }
@@ -616,19 +720,29 @@ function PCIdentity({ pc }) {
       labelColor: 'text-cyan-700 dark:text-cyan-300',
     },
     {
-      label: 'Location',
+      label: 'Table Number',
       value: normalizedPC.location,
-      icon: MapPin,
+      icon: LayoutGrid,
       color:
         'bg-sky-50 border-sky-200 dark:bg-sky-500/10 dark:border-sky-500/20',
       iconColor: 'bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300',
       labelColor: 'text-sky-700 dark:text-sky-300',
     },
+    {
+      label: 'Position (Slot)',
+      value: normalizedPC.slot_label,
+      icon: LayoutGrid,
+      color:
+        'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/10 dark:border-indigo-500/20',
+      iconColor:
+        'bg-indigo-100 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300',
+      labelColor: 'text-indigo-700 dark:text-indigo-300',
+    },
   ]
 
   return (
     <div className="border-b border-blue-500/20 p-4 sm:px-6">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {identityCards.map((item) => {
           const Icon = item.icon
 
@@ -1186,6 +1300,9 @@ function PCManagement({
   const [localPCs, setLocalPCs] = useState([])
   const [localLoading, setLocalLoading] = useState(true)
 
+  // Tables defined in Table Management (shared through localStorage).
+  const [tables, setTables] = useState(readSavedTables)
+
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
 
@@ -1207,6 +1324,8 @@ function PCManagement({
   const refreshInFlight = useRef(false)
   const onRefreshRef = useRef(onRefresh)
   const hardwareRequestId = useRef(0)
+  const hardwareController = useRef(null)
+  const hardwareRequestPC = useRef(null)
 
   useEffect(() => {
     onRefreshRef.current = onRefresh
@@ -1218,9 +1337,71 @@ function PCManagement({
   const rawPCList = useParentPCs ? suppliedPCs : localPCs
   const loading = useParentPCs ? suppliedLoading : localLoading
 
-  // Every PC gets a sequential `display_id` (1, 2, 3 ...).
-  // The original database `id` is kept and used for all API actions.
-  const pcList = useMemo(() => assignDisplayIds(rawPCList), [rawPCList])
+  // ==================================================
+  // KEEP TABLES IN SYNC WITH TABLE MANAGEMENT
+  // ==================================================
+
+  const refreshTables = useCallback(() => {
+    const next = readSavedTables()
+
+    setTables((current) =>
+      JSON.stringify(current) === JSON.stringify(next) ? current : next
+    )
+  }, [])
+
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (!event.key || event.key === TABLES_STORAGE_KEY) refreshTables()
+    }
+
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', refreshTables)
+
+    const timerId = window.setInterval(refreshTables, AUTO_REFRESH_MS)
+
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', refreshTables)
+      window.clearInterval(timerId)
+    }
+  }, [refreshTables])
+
+  // ==================================================
+  // PC LIST (with the same table / slot logic as Table Management)
+  // ==================================================
+
+  const basePCs = useMemo(() => assignDisplayIds(rawPCList), [rawPCList])
+
+  // table name -> slot layout (array of TABLE_CAPACITY PCs / nulls)
+  const layouts = useMemo(() => {
+    const map = new Map()
+
+    tables.forEach((table) => {
+      const assigned = basePCs.filter(
+        (pc) => nameKey(pc.location) === nameKey(table.name)
+      )
+
+      map.set(nameKey(table.name), resolveSlots(assigned))
+    })
+
+    return map
+  }, [basePCs, tables])
+
+  const pcList = useMemo(
+    () =>
+      basePCs.map((pc) => {
+        const layout = layouts.get(nameKey(pc.location))
+
+        if (!layout) return { ...pc, position_slot: null }
+
+        const index = layout.findIndex(
+          (item) => item && String(item.id) === String(pc.id)
+        )
+
+        return { ...pc, position_slot: index === -1 ? null : index + 1 }
+      }),
+    [basePCs, layouts]
+  )
 
   // ==================================================
   // AUTH ERROR HANDLING
@@ -1350,10 +1531,11 @@ function PCManagement({
       const matchesSearch =
         !query ||
         [
-          pc.display_id, // searchable by the number shown in the table
+          pc.display_id,
           pc.pc_name,
           pc.ip_address,
           pc.location,
+          pc.slot_label,
           pc.os,
           pc.status,
           pc.last_seen,
@@ -1370,6 +1552,56 @@ function PCManagement({
   }, [pcList, search, statusFilter])
 
   // ==================================================
+  // TABLE NUMBER / SLOT OPTIONS FOR THE EDIT FORM
+  // ==================================================
+
+  const selectedTable = useMemo(
+    () =>
+      tables.find((table) => String(table.id) === String(form.table_id)) ||
+      null,
+    [tables, form.table_id]
+  )
+
+  // Slots of the selected table already used by OTHER PCs.
+  const occupiedSlots = useMemo(() => {
+    const map = new Map()
+
+    if (editingId === null || !selectedTable) return map
+
+    const layout = layouts.get(nameKey(selectedTable.name)) || []
+
+    layout.forEach((pc, index) => {
+      if (pc && String(pc.id) !== String(editingId)) {
+        map.set(index + 1, normalizePC(pc).pc_name)
+      }
+    })
+
+    return map
+  }, [layouts, selectedTable, editingId])
+
+  // Number of PCs per table (to disable full tables).
+  function tableUsage(table) {
+    const layout = layouts.get(nameKey(table.name)) || []
+
+    const count = layout.filter(Boolean).length
+    const hasCurrentPC = layout.some(
+      (pc) => pc && String(pc.id) === String(editingId)
+    )
+
+    return { count, hasCurrentPC }
+  }
+
+  function firstFreeSlot(table) {
+    const layout = layouts.get(nameKey(table.name)) || []
+
+    const index = layout.findIndex(
+      (pc) => !pc || String(pc.id) === String(editingId)
+    )
+
+    return index === -1 ? '' : String(index + 1)
+  }
+
+  // ==================================================
   // EDIT FORM
   // ==================================================
 
@@ -1381,28 +1613,46 @@ function PCManagement({
   function handleChange(event) {
     const { name, value } = event.target
 
-    setForm((current) => ({
-      ...current,
-      [name]: value,
-    }))
+    setForm((current) => {
+      const next = { ...current, [name]: value }
+
+      // Changing the table picks the first free slot of that table.
+      if (name === 'table_id') {
+        const table = tables.find((item) => String(item.id) === String(value))
+
+        next.slot_number = table ? firstFreeSlot(table) : ''
+      }
+
+      return next
+    })
   }
 
   function handleEdit(originalPC) {
     const pc = normalizePC(originalPC)
 
-    // Uses the ORIGINAL database id, never display_id.
+    // Uses the database id, never display_id.
     if (pc.id === undefined || pc.id === null) {
       setError('This PC has no valid ID and cannot be edited.')
       return
     }
 
+    refreshTables()
+
+    const currentTable = readSavedTables().find(
+      (table) => nameKey(table.name) === nameKey(pc.location)
+    )
+
     setEditingId(pc.id)
 
     setForm({
-      pc_name: pc.pc_name === 'Unknown PC' ? '' : pc.pc_name,
-      ip_address: pc.ip_address === 'Not available' ? '' : pc.ip_address,
-      location: pc.location === 'Not assigned' ? '' : pc.location,
-      os: pc.os === '—' ? 'Other' : pc.os,
+      pc_name: pc.pc_name,
+      ip_address: pc.ip_address,
+      os: pc.os,
+      table_id: currentTable ? String(currentTable.id) : '',
+      slot_number:
+        currentTable && isValidSlot(originalPC.position_slot)
+          ? String(Number(originalPC.position_slot))
+          : '',
     })
 
     setError('')
@@ -1416,13 +1666,33 @@ function PCManagement({
 
     if (editingId === null) return
 
-    const pcName = form.pc_name.trim()
-    const ipAddress = form.ip_address.trim()
-    const location = form.location.trim()
+    const table = selectedTable
+    const slotNumber =
+      form.slot_number === '' ? null : Number(form.slot_number)
 
-    if (!pcName || !ipAddress || !location || !form.os) {
-      setError('Please fill in all required fields.')
+    if (table && slotNumber === null) {
+      setError('Please select a Position (Slot) for this table.')
       return
+    }
+
+    // One slot can hold only one PC.
+    if (table) {
+      const layout = layouts.get(nameKey(table.name)) || []
+      const occupant = layout[slotNumber - 1]
+
+      if (occupant && String(occupant.id) !== String(editingId)) {
+        setError(
+          `${table.name} / Slot ${String(slotNumber).padStart(2, '0')} is already used by ${normalizePC(occupant).pc_name}.`
+        )
+        return
+      }
+
+      const { count, hasCurrentPC } = tableUsage(table)
+
+      if (!hasCurrentPC && count >= TABLE_CAPACITY) {
+        setError(`${table.name} is full. Maximum ${TABLE_CAPACITY} PCs.`)
+        return
+      }
     }
 
     setSaving(true)
@@ -1430,6 +1700,16 @@ function PCManagement({
     setSuccess('')
 
     try {
+      // PC Name, IP Address and OS are not editable here, so the CURRENT
+      // values from the latest list are sent back unchanged.
+      const currentPC = normalizePC(
+        pcList.find((raw) => String(raw.id) === String(editingId)) || {}
+      )
+
+      const currentOS = currentPC.os === '—' ? 'Other' : currentPC.os
+
+      // Same payload format as Location Management:
+      // location = table name, position_slot = slot number.
       const response = await fetch(
         `${API_URL}/${encodeURIComponent(String(editingId))}`,
         {
@@ -1438,11 +1718,11 @@ function PCManagement({
             'Content-Type': 'application/json',
           }),
           body: JSON.stringify({
-            pc_name: pcName,
-            ip_address: ipAddress,
-            location,
-            os: form.os,
-            operating_system: form.os,
+            pc_name: currentPC.pc_name,
+            ip_address: currentPC.ip_address,
+            os: currentOS,
+            location: table ? table.name : DEFAULT_LOCATION,
+            position_slot: table ? slotNumber : null,
           }),
         }
       )
@@ -1450,7 +1730,7 @@ function PCManagement({
       await readResponse(response)
 
       resetEditForm()
-      setSuccess('PC details updated successfully.')
+      setSuccess('PC table number and slot updated successfully.')
 
       try {
         await loadPCs(true)
@@ -1472,13 +1752,41 @@ function PCManagement({
   // ==================================================
 
   const loadHardwareDetails = useCallback(
-    async (pc) => {
+    async (pc, options = {}) => {
       if (pc?.id === undefined || pc?.id === null) {
         setHardwareError('Invalid PC ID.')
         return
       }
 
+      // Do not send hardware commands to PCs that are not online.
+      if (String(pc.status || '').toLowerCase() !== 'online') {
+        setHardwareError('This PC is offline. Connect the PC and try again.')
+        setHardwareLoading(false)
+        return
+      }
+
+      const pcId = String(pc.id)
+
+      // Ignore repeated clicks for the same PC while its request is running.
+      if (
+        !options.force &&
+        hardwareController.current &&
+        hardwareRequestPC.current === pcId
+      ) {
+        return
+      }
+
+      // A new PC selection or manual refresh cancels the previous request.
+      if (hardwareController.current) {
+        hardwareController.current.abort()
+      }
+
+      const controller = new AbortController()
+      hardwareController.current = controller
+      hardwareRequestPC.current = pcId
+
       const requestId = ++hardwareRequestId.current
+      const timeoutId = window.setTimeout(() => controller.abort(), 40000)
 
       setHardwareLoading(true)
       setHardwareError('')
@@ -1486,17 +1794,21 @@ function PCManagement({
 
       try {
         const response = await fetch(
-          `${HARDWARE_API_URL}/${encodeURIComponent(String(pc.id))}`,
+          `${HARDWARE_API_URL}/${encodeURIComponent(pcId)}`,
           {
             method: 'GET',
             headers: getAuthHeaders(authToken),
             cache: 'no-store',
+            signal: controller.signal,
           }
         )
 
         const result = await readResponse(response)
 
-        if (requestId !== hardwareRequestId.current) return
+        if (
+          requestId !== hardwareRequestId.current ||
+          controller.signal.aborted
+        ) return
 
         const hardware = getHardwareObject(result)
 
@@ -1510,13 +1822,30 @@ function PCManagement({
       } catch (err) {
         if (requestId !== hardwareRequestId.current) return
 
+        if (err?.name === 'AbortError') {
+          // Closing the modal or selecting another PC is an intentional abort.
+          if (hardwareController.current === controller) {
+            setHardwareError(
+              'The hardware request took too long. Check the PC and MeshCentral agent, then try again.'
+            )
+          }
+          return
+        }
+
         handleRequestError(err)
         setHardwareError(
           err.message || 'Unable to retrieve hardware information.'
         )
       } finally {
+        window.clearTimeout(timeoutId)
+
         if (requestId === hardwareRequestId.current) {
           setHardwareLoading(false)
+        }
+
+        if (hardwareController.current === controller) {
+          hardwareController.current = null
+          hardwareRequestPC.current = null
         }
       }
     },
@@ -1535,6 +1864,14 @@ function PCManagement({
 
     const selectedPC = normalizePC(originalPC)
 
+    if (String(selectedPC.status || '').toLowerCase() !== 'online') {
+      setHardwareError('This PC is offline. Connect the PC before viewing hardware information.')
+      setSelectedHardwarePC(selectedPC)
+      setHardwareData(null)
+      setHardwareLoading(false)
+      return
+    }
+
     setSelectedHardwarePC(selectedPC)
     setHardwareData(null)
     setHardwareError('')
@@ -1544,6 +1881,13 @@ function PCManagement({
 
   function handleCloseHardware() {
     hardwareRequestId.current += 1
+
+    if (hardwareController.current) {
+      hardwareController.current.abort()
+      hardwareController.current = null
+    }
+
+    hardwareRequestPC.current = null
     setSelectedHardwarePC(null)
     setHardwareData(null)
     setHardwareError('')
@@ -1606,7 +1950,7 @@ function PCManagement({
   async function handleDelete(originalPC) {
     const pc = normalizePC(originalPC)
 
-    // Uses the ORIGINAL database id, never display_id.
+    // Uses the database id, never display_id.
     if (pc.id === undefined || pc.id === null) {
       showAlert('This PC has no valid ID and cannot be deleted.', 'error')
       return
@@ -1773,66 +2117,103 @@ function PCManagement({
                   Edit PC Details
                 </h2>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  Update the selected PC information.
+                  PC Name, IP Address and OS are synced from MeshCentral
+                  (read-only). Table Number and Slot use the same tables as
+                  Table Management.
                 </p>
               </div>
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-5">
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
-                <Field id="pc_name" label="PC Name *">
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+                <Field id="pc_name" label="PC Name 🔒">
                   <input
                     id="pc_name"
-                    name="pc_name"
                     value={form.pc_name}
-                    onChange={handleChange}
-                    required
-                    maxLength={100}
-                    disabled={busy}
-                    className={inputClass}
+                    readOnly
+                    tabIndex={-1}
+                    className={readOnlyClass}
                   />
                 </Field>
 
-                <Field id="ip_address" label="IP Address *">
+                <Field id="ip_address" label="IP Address 🔒">
                   <input
                     id="ip_address"
-                    name="ip_address"
                     value={form.ip_address}
-                    onChange={handleChange}
-                    required
-                    maxLength={45}
-                    disabled={busy}
-                    className={inputClass}
+                    readOnly
+                    tabIndex={-1}
+                    className={readOnlyClass}
                   />
                 </Field>
 
-                <Field id="location" label="Location *">
+                <Field id="os" label="Operating System 🔒">
                   <input
-                    id="location"
-                    name="location"
-                    value={form.location}
-                    onChange={handleChange}
-                    required
-                    maxLength={150}
-                    disabled={busy}
-                    className={inputClass}
+                    id="os"
+                    value={form.os}
+                    readOnly
+                    tabIndex={-1}
+                    className={readOnlyClass}
                   />
                 </Field>
 
-                <Field id="os" label="Operating System *">
+                <Field id="table_id" label="Table Number">
                   <select
-                    id="os"
-                    name="os"
-                    value={form.os}
+                    id="table_id"
+                    name="table_id"
+                    value={form.table_id}
                     onChange={handleChange}
-                    required
                     disabled={busy}
                     className={inputClass}
                   >
-                    <option value="Windows 11">Windows 11</option>
-                    <option value="Windows 10">Windows 10</option>
-                    <option value="Linux">Linux</option>
-                    <option value="Other">Other</option>
+                    <option value="">
+                      Unassigned ({DEFAULT_LOCATION})
+                    </option>
+
+                    {tables.map((table) => {
+                      const { count, hasCurrentPC } = tableUsage(table)
+                      const isFull = !hasCurrentPC && count >= TABLE_CAPACITY
+
+                      return (
+                        <option
+                          key={table.id}
+                          value={table.id}
+                          disabled={isFull}
+                        >
+                          {table.name} ({count}/{TABLE_CAPACITY} PCs)
+                          {isFull ? ' - Full' : ''}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </Field>
+
+                <Field id="slot_number" label="Position (Slot)">
+                  <select
+                    id="slot_number"
+                    name="slot_number"
+                    value={form.slot_number}
+                    onChange={handleChange}
+                    disabled={busy || !selectedTable}
+                    className={inputClass}
+                  >
+                    {!selectedTable && (
+                      <option value="">Select a table first</option>
+                    )}
+
+                    {SLOT_NUMBERS.map((number) => {
+                      const usedBy = occupiedSlots.get(number)
+
+                      return (
+                        <option
+                          key={number}
+                          value={number}
+                          disabled={Boolean(usedBy)}
+                        >
+                          Slot {String(number).padStart(2, '0')}
+                          {usedBy ? ` — used by ${usedBy}` : ''}
+                        </option>
+                      )
+                    })}
                   </select>
                 </Field>
               </div>
@@ -1931,7 +2312,7 @@ function PCManagement({
                   type="search"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search ID, name, IP..."
+                  placeholder="Search ID, name, IP, table, slot..."
                   aria-label="Search PCs"
                   className={`${inputClass} pl-10 sm:w-64`}
                 />
@@ -1978,15 +2359,16 @@ function PCManagement({
             </div>
           ) : (
             <div className="w-full overflow-x-auto">
-              <table className="w-full min-w-[1250px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[980px] border-collapse text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
                   <tr>
                     {[
                       'ID',
                       'PC Name',
                       'IP Address',
-                      'Location',
-                      'Operating System',
+                      'Table Number',
+                      'Position (Slot)',
+                      'OS',
                       'Status',
                       'Last Seen',
                       'Actions',
@@ -1994,7 +2376,7 @@ function PCManagement({
                       <th
                         key={heading}
                         scope="col"
-                        className="px-5 py-4 font-semibold"
+                        className="whitespace-nowrap px-3 py-3 font-semibold"
                       >
                         {heading}
                       </th>
@@ -2013,9 +2395,9 @@ function PCManagement({
                         key={pc.id ?? pc.pc_name ?? index}
                         className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
                       >
-                        {/* Display ID (1, 2, 3 ...). Real DB id is in the tooltip. */}
+                        {/* ID */}
                         <td
-                          className="px-5 py-4 align-middle font-medium text-slate-600 dark:text-slate-300"
+                          className={`${cellClass} w-14 font-semibold text-slate-700 dark:text-slate-200`}
                           title={
                             pc.id != null ? `Database ID: ${pc.id}` : undefined
                           }
@@ -2023,57 +2405,67 @@ function PCManagement({
                           {pc.display_id ?? index + 1}
                         </td>
 
-                        {/* PC NAME - full name, never cut. Long names wrap. */}
-                        <td className="min-w-[260px] px-5 py-4 align-middle">
-                          <div className="flex items-center gap-3">
+                        {/* PC NAME */}
+                        <td className={`${cellClass} min-w-[200px]`}>
+                          <div className="flex items-center gap-2.5">
                             <span
-                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${status.icon}`}
+                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${status.icon}`}
                               title={`${status.label} PC`}
                             >
-                              <Monitor size={18} />
+                              <Monitor size={16} />
                             </span>
 
-                            <div className="min-w-0">
-                              <p
-                                className="whitespace-normal break-words text-sm font-semibold leading-snug text-slate-800 dark:text-slate-200"
-                                title={pc.pc_name}
-                              >
-                                {pc.pc_name}
-                              </p>
-
-                              {pc.id != null && (
-                                <p className="mt-0.5 text-xs font-normal text-slate-500 dark:text-slate-400">
-                                  Computer ID: {pc.id}
-                                </p>
-                              )}
-                            </div>
+                            <p
+                              className="min-w-0 whitespace-normal break-words text-sm font-semibold leading-snug text-slate-800 dark:text-slate-200"
+                              title={pc.pc_name}
+                            >
+                              {pc.pc_name}
+                            </p>
                           </div>
                         </td>
 
-                        <td className="px-5 py-4 align-middle text-slate-500 dark:text-slate-400">
+                        {/* IP ADDRESS */}
+                        <td
+                          className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                        >
                           {pc.ip_address}
                         </td>
 
-                        <td className="px-5 py-4 align-middle text-slate-500 dark:text-slate-400">
-                          <span className="inline-flex items-center gap-2">
-                            <MapPin
-                              size={15}
+                        {/* TABLE NUMBER */}
+                        <td
+                          className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <LayoutGrid
+                              size={14}
                               className="shrink-0 text-blue-500"
                             />
                             {pc.location}
                           </span>
                         </td>
 
-                        <td className="px-5 py-4 align-middle text-slate-500 dark:text-slate-400">
+                        {/* POSITION (SLOT) */}
+                        <td className={cellClass}>
+                          <SlotBadge label={pc.slot_label} />
+                        </td>
+
+                        {/* OS */}
+                        <td
+                          className={`${cellClass} whitespace-nowrap text-slate-500 dark:text-slate-400`}
+                        >
                           {pc.os}
                         </td>
 
-                        <td className="px-5 py-4 align-middle">
+                        {/* STATUS */}
+                        <td className={cellClass}>
                           <StatusBadge status={pc.status} />
                         </td>
 
-                        {/* LAST SEEN - date on top, time below */}
-                        <td className="whitespace-nowrap px-5 py-4 align-middle">
+                        {/* LAST SEEN */}
+                        <td
+                          className={`${cellClass} whitespace-nowrap`}
+                          title={lastSeen.full}
+                        >
                           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                             {lastSeen.date}
                           </p>
@@ -2085,47 +2477,57 @@ function PCManagement({
                           )}
                         </td>
 
-                        <td className="px-5 py-4 align-middle">
-                          <div className="flex items-center gap-2">
+                        {/* ACTIONS */}
+                        <td className={cellClass}>
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleViewHardware(originalPC)}
                               disabled={
                                 busy ||
+                                hardwareLoading ||
                                 pc.id == null ||
                                 status.label !== 'Online'
                               }
                               title={
                                 status.label !== 'Online'
-                                  ? 'PC must be online to collect hardware information'
-                                  : 'View hardware information'
+                                  ? 'PC must be online to view hardware'
+                                  : 'Hardware'
                               }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-500/30 dark:bg-transparent dark:text-emerald-300 dark:hover:bg-emerald-500/10"
+                              aria-label={`View hardware of ${pc.pc_name}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-200 bg-white text-emerald-700 transition hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-emerald-500/30 dark:bg-transparent dark:text-emerald-300 dark:hover:bg-emerald-500/10"
                             >
-                              <Eye size={14} />
-                              Hardware
+                              <Eye size={17} />
                             </button>
 
                             <button
                               type="button"
                               onClick={() => handleEdit(originalPC)}
                               disabled={busy || pc.id == null}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:opacity-50 dark:border-blue-500/30 dark:bg-transparent dark:text-blue-300 dark:hover:bg-blue-500/10"
+                              title="Edit"
+                              aria-label={`Edit ${pc.pc_name}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-blue-200 bg-white text-blue-700 transition hover:bg-blue-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-blue-500/30 dark:bg-transparent dark:text-blue-300 dark:hover:bg-blue-500/10"
                             >
-                              <Pencil size={13} />
-                              Edit
+                              <Pencil size={16} />
                             </button>
 
                             <button
                               type="button"
                               onClick={() => handleDelete(originalPC)}
                               disabled={busy || pc.id == null}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50 dark:border-rose-500/30 dark:bg-transparent dark:text-rose-300 dark:hover:bg-rose-500/10"
+                              title={
+                                String(deletingId) === String(pc.id)
+                                  ? 'Deleting...'
+                                  : 'Delete'
+                              }
+                              aria-label={`Delete ${pc.pc_name}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 transition hover:bg-rose-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-500/30 dark:bg-transparent dark:text-rose-300 dark:hover:bg-rose-500/10"
                             >
-                              <Trash2 size={13} />
-                              {String(deletingId) === String(pc.id)
-                                ? 'Deleting...'
-                                : 'Delete'}
+                              {String(deletingId) === String(pc.id) ? (
+                                <RefreshCw size={16} className="animate-spin" />
+                              ) : (
+                                <Trash2 size={16} />
+                              )}
                             </button>
                           </div>
                         </td>
@@ -2160,7 +2562,7 @@ function PCManagement({
           loading={hardwareLoading}
           error={hardwareError}
           onClose={handleCloseHardware}
-          onRefresh={() => loadHardwareDetails(selectedHardwarePC)}
+          onRefresh={() => loadHardwareDetails(selectedHardwarePC, { force: true })}
         />
       )}
     </>

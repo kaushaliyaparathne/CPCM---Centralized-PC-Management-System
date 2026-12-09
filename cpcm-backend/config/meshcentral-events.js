@@ -1,3 +1,4 @@
+'use strict';
 
 const db = require('./db');
 
@@ -6,6 +7,37 @@ const {
     syncMeshCentralDevices,
     refreshDeviceIP
 } = require('./meshcentral');
+
+const {
+    createNotification
+} = require('../utils/notificationService');
+
+// ==================================================
+// CONFIGURATION
+// ==================================================
+
+const SYNC_INTERVAL =
+    Number(process.env.MESHCENTRAL_SYNC_INTERVAL_MS) ||
+    5 * 60 * 1000;
+
+// Maximum time one synchronization may run.
+// If MeshCentral stops answering, the sync is abandoned after this
+// time so the "already running" state is always released.
+// Keep this lower than the timeout used in routes/pcs.js (45 s).
+const SYNC_TIMEOUT_MS =
+    Number(process.env.MESHCENTRAL_SYNC_TIMEOUT_MS) ||
+    40 * 1000;
+
+const IP_REFRESH_DELAY =
+    Number(process.env.MESHCENTRAL_IP_REFRESH_DELAY_MS) ||
+    20000;
+
+const IP_REFRESH_MAX_ATTEMPTS = 3;
+const RECONNECT_DELAY = 10000;
+
+const DEBUG_EVENTS =
+    String(process.env.MESHCENTRAL_DEBUG_EVENTS || 'false')
+        .toLowerCase() === 'true';
 
 // ==================================================
 // STATE
@@ -18,23 +50,12 @@ let reconnectTimer = null;
 let syncPromise = null;
 let eventListenerStop = null;
 
-const SYNC_INTERVAL =
-    Number(process.env.MESHCENTRAL_SYNC_INTERVAL_MS) ||
-    5 * 60 * 1000;
-
-const IP_REFRESH_DELAY =
-    Number(process.env.MESHCENTRAL_IP_REFRESH_DELAY_MS) ||
-    20000;
-
-const IP_REFRESH_MAX_ATTEMPTS = 3;
-const RECONNECT_DELAY = 10000;
-
 const pendingIpRefresh = new Map();
 
 let ipQueue = Promise.resolve();
 
 // ==================================================
-// ERROR FORMATTER
+// ERROR HANDLING
 // ==================================================
 
 function getErrorDetails(error) {
@@ -54,7 +75,7 @@ function getErrorDetails(error) {
 
     if (error === undefined || error === null) {
         return {
-            message: 'Unknown error (no error details returned)',
+            message: 'Unknown error',
             stack: null
         };
     }
@@ -76,21 +97,51 @@ function logError(title, error) {
     const details = getErrorDetails(error);
 
     console.error(`\n${title}`);
-    console.error('Error message:', details.message);
+    console.error('Error:', details.message);
 
     if (details.stack) {
-        console.error('Error stack:', details.stack);
+        console.error(details.stack);
     }
 }
 
 // ==================================================
+// TIMEOUT HELPER
+// Rejects with code 'SYNC_TIMEOUT' when the promise
+// takes longer than the given time.
+// ==================================================
+
+function withTimeout(promise, ms) {
+    let timer;
+
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const err = new Error(
+                `MeshCentral sync timed out after ${Math.round(ms / 1000)} seconds.`
+            );
+            err.code = 'SYNC_TIMEOUT';
+            reject(err);
+        }, ms);
+    });
+
+    return Promise.race([promise, timeout]).finally(() =>
+        clearTimeout(timer)
+    );
+}
+
+// ==================================================
 // DEVICE SYNCHRONIZATION
+//
+// Only one sync runs at a time. Callers that arrive while a
+// sync is running receive the same promise.
+//
+// The sync is limited by SYNC_TIMEOUT_MS, so syncPromise is
+// always cleared (in finally) even when MeshCentral hangs.
 // ==================================================
 
 function runDeviceSync() {
     if (syncPromise) {
         console.log(
-            'MeshCentral synchronization already running.'
+            '[PC SYNC] Synchronization already running.'
         );
 
         return syncPromise;
@@ -99,13 +150,23 @@ function runDeviceSync() {
     syncPromise = (async () => {
         try {
             console.log('\n====================================');
-            console.log('Starting MeshCentral synchronization...');
+            console.log('[PC SYNC] Starting synchronization...');
             console.log('====================================');
 
-            const result = await syncMeshCentralDevices();
+            const result = await withTimeout(
+                syncMeshCentralDevices(),
+                SYNC_TIMEOUT_MS
+            );
+
+            if (result?.busy === true) {
+                console.warn(
+                    '[PC SYNC] syncMeshCentralDevices() reported busy. ' +
+                    'Its own lock in config/meshcentral.js may be stuck.'
+                );
+            }
 
             console.log(
-                'Synchronization completed:',
+                '[PC SYNC] Synchronization completed:',
                 result
             );
 
@@ -116,7 +177,7 @@ function runDeviceSync() {
 
         } catch (error) {
             logError(
-                'Device synchronization failed:',
+                '[PC SYNC] Synchronization failed:',
                 error
             );
 
@@ -131,7 +192,7 @@ function runDeviceSync() {
 }
 
 // ==================================================
-// PC STATUS UPDATE
+// UPDATE PC STATUS + CREATE NOTIFICATION
 // ==================================================
 
 async function updatePCStatus(nodeId, status) {
@@ -142,42 +203,154 @@ async function updatePCStatus(nodeId, status) {
             return false;
         }
 
-        const query = status === 'online'
-            ? `
-                UPDATE pcs
-                SET
-                    status = 'online',
-                    last_seen = NOW()
-                WHERE meshcentral_node_id = ?
-            `
-            : `
-                UPDATE pcs
-                SET status = 'offline'
-                WHERE meshcentral_node_id = ?
-            `;
+        // --------------------------------------------------
+        // GET CURRENT PC INFORMATION
+        // --------------------------------------------------
 
-        const [result] = await db.query(
-            query,
+        const [pcs] = await db.query(
+            `SELECT
+                id,
+                pc_name,
+                ip_address,
+                location,
+                status
+             FROM pcs
+             WHERE meshcentral_node_id = ?
+             LIMIT 1`,
             [nodeId]
         );
 
-        if (result.affectedRows > 0) {
-            console.log(
-                `PC STATUS UPDATED: ${nodeId} => ${status.toUpperCase()}`
+        if (!pcs.length) {
+            console.warn(
+                `[PC STATUS] No matching PC found: ${nodeId}`
             );
 
-            return true;
+            return false;
         }
 
-        console.log(
-            `PC status unchanged or not registered: ${nodeId} => ${status}`
-        );
+        const pc = pcs[0];
 
-        return false;
+        const previousStatus = String(
+            pc.status || 'unknown'
+        ).toLowerCase();
+
+        const statusChanged = previousStatus !== status;
+
+        // --------------------------------------------------
+        // UPDATE DATABASE ONLY IF STATUS CHANGED
+        // --------------------------------------------------
+
+        let updated = false;
+
+        if (statusChanged) {
+            const [result] = await db.query(
+                `UPDATE pcs
+                 SET
+                    status = ?,
+                    last_seen = CASE
+                        WHEN ? = 'online' THEN NOW()
+                        ELSE last_seen
+                    END
+                 WHERE meshcentral_node_id = ?
+                   AND NOT (status <=> ?)`,
+                [
+                    status,
+                    status,
+                    nodeId,
+                    status
+                ]
+            );
+
+            updated = result.affectedRows > 0;
+
+        } else if (status === 'online') {
+
+            // Update last_seen even when already online.
+            await db.query(
+                `UPDATE pcs
+                 SET last_seen = NOW()
+                 WHERE meshcentral_node_id = ?`,
+                [nodeId]
+            );
+
+        }
+
+        if (updated) {
+            console.log(
+                `[PC STATUS] ${nodeId}: ` +
+                `${previousStatus.toUpperCase()} => ${status.toUpperCase()}`
+            );
+        } else if (statusChanged) {
+            // Another event may have updated the status
+            // while this event was being processed.
+            console.log(
+                `[PC STATUS] Status already updated by another event: ${nodeId}`
+            );
+        } else {
+            console.log(
+                `[PC STATUS] ${nodeId} already ${status.toUpperCase()}`
+            );
+        }
+
+        // --------------------------------------------------
+        // CREATE NOTIFICATION ONLY WHEN STATUS CHANGES
+        // --------------------------------------------------
+
+        if (updated) {
+            const pcName =
+                pc.pc_name || `PC (${nodeId})`;
+
+            const pcIP =
+                pc.ip_address || 'IP address unavailable';
+
+            const pcLocation =
+                pc.location || 'Location not assigned';
+
+            try {
+                await createNotification({
+                    title:
+                        status === 'online'
+                            ? 'PC Online'
+                            : 'PC Offline',
+
+                    message:
+                        status === 'online'
+                            ? `${pcName} is now online and available for remote management.`
+                            : `${pcName} is now offline and unavailable for remote management.`,
+
+                    type:
+                        status === 'online'
+                            ? 'success'
+                            : 'warning',
+
+                    category: 'PC Management',
+
+                    pc_id: pc.id,
+                    pc_name: pcName,
+                    ip_address: pc.ip_address || null,
+                    location: pcLocation
+                });
+
+                console.log(
+                    `[NOTIFICATION] ${pcName} => ${status.toUpperCase()}`
+                );
+
+            } catch (notificationError) {
+                // Notification failure must not affect
+                // MeshCentral PC status synchronization.
+
+                logError(
+                    '[NOTIFICATION] Failed to create PC status notification:',
+                    notificationError
+                );
+            }
+        }
+
+        return true;
 
     } catch (error) {
         logError(
-            'PC status database update failed:',
+            '[PC STATUS] Database update failed:',
             error
         );
 
@@ -186,20 +359,40 @@ async function updatePCStatus(nodeId, status) {
 }
 
 // ==================================================
-// AUTOMATIC IP REFRESH
+// CANCEL PENDING IP REFRESH
+// ==================================================
+
+function cancelIPRefresh(nodeId) {
+    if (!nodeId) return;
+
+    const timer = pendingIpRefresh.get(nodeId);
+
+    if (timer) {
+        clearTimeout(timer);
+        pendingIpRefresh.delete(nodeId);
+
+        console.log(
+            `[IP REFRESH] Cancelled pending refresh: ${nodeId}`
+        );
+    }
+}
+
+// ==================================================
+// IP REFRESH
 // ==================================================
 
 async function refreshNodeIP(nodeId, attempt) {
     try {
         if (!session) {
             console.log(
-                'IP refresh skipped: MeshCentral session unavailable.'
+                '[IP REFRESH] Skipped: MeshCentral session unavailable.'
             );
+
             return;
         }
 
         console.log(
-            `Refreshing IP for ${nodeId} (attempt ${attempt})...`
+            `[IP REFRESH] ${nodeId} | Attempt ${attempt}`
         );
 
         const result = await refreshDeviceIP(
@@ -207,16 +400,19 @@ async function refreshNodeIP(nodeId, attempt) {
             session
         );
 
-        console.log('IP refresh result:', result);
+        console.log(
+            '[IP REFRESH] Result:',
+            result
+        );
 
         if (result?.reason === 'not_registered') {
             console.log(
-                `PC not registered. Running full sync: ${nodeId}`
+                `[IP REFRESH] PC not registered. Running sync: ${nodeId}`
             );
 
             runDeviceSync().catch((error) => {
                 logError(
-                    'Sync after new PC connection failed:',
+                    '[IP REFRESH] Sync failed:',
                     error
                 );
             });
@@ -226,8 +422,9 @@ async function refreshNodeIP(nodeId, attempt) {
 
         if (result?.reason === 'agent_offline') {
             console.log(
-                `IP refresh stopped. Agent is offline: ${nodeId}`
+                `[IP REFRESH] Agent is offline: ${nodeId}`
             );
+
             return;
         }
 
@@ -243,14 +440,14 @@ async function refreshNodeIP(nodeId, attempt) {
                 );
             } else {
                 console.warn(
-                    `IP detection failed after ${IP_REFRESH_MAX_ATTEMPTS} attempts: ${nodeId}`
+                    `[IP REFRESH] Maximum attempts reached: ${nodeId}`
                 );
             }
         }
 
     } catch (error) {
         logError(
-            `IP refresh failed for ${nodeId}:`,
+            `[IP REFRESH] Failed for ${nodeId}:`,
             error
         );
 
@@ -271,11 +468,7 @@ function scheduleIPRefresh(
 ) {
     if (!nodeId) return;
 
-    if (pendingIpRefresh.has(nodeId)) {
-        clearTimeout(
-            pendingIpRefresh.get(nodeId)
-        );
-    }
+    cancelIPRefresh(nodeId);
 
     const timer = setTimeout(() => {
         pendingIpRefresh.delete(nodeId);
@@ -284,7 +477,7 @@ function scheduleIPRefresh(
             .then(() => refreshNodeIP(nodeId, attempt))
             .catch((error) => {
                 logError(
-                    'IP refresh queue error:',
+                    '[IP REFRESH] Queue failed:',
                     error
                 );
             });
@@ -295,36 +488,135 @@ function scheduleIPRefresh(
 }
 
 // ==================================================
-// NORMALIZE MESHCENTRAL EVENT
+// EVENT NORMALIZATION
 // ==================================================
 
-function normalizeEvent(message) {
-    let event = message;
+function parseEventMessage(message) {
+    let parsed = message;
 
-    if (
-        message?.event &&
-        typeof message.event === 'object'
-    ) {
-        event = message.event;
+    if (typeof parsed === 'string') {
+        try {
+            parsed = JSON.parse(parsed);
+        } catch {
+            return null;
+        }
     }
 
-    const action = String(
-        event?.action || ''
-    ).toLowerCase();
+    if (!parsed || typeof parsed !== 'object') {
+        return null;
+    }
+
+    if (
+        parsed.event &&
+        typeof parsed.event === 'object'
+    ) {
+        return parsed.event;
+    }
+
+    if (
+        parsed.data &&
+        typeof parsed.data === 'object' &&
+        (
+            parsed.data.action ||
+            parsed.data.nodeid ||
+            parsed.data.nodeId
+        )
+    ) {
+        return parsed.data;
+    }
+
+    return parsed;
+}
+
+function normalizeEvent(message) {
+    const event = parseEventMessage(message);
+
+    if (!event) {
+        return {
+            action: '',
+            nodeId: null,
+            event: null
+        };
+    }
+
+    const rawAction =
+        event.action ||
+        event.eventType ||
+        event.eventtype ||
+        '';
+
+    const action = String(rawAction)
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]/g, '');
+
+    const node =
+        event.node ||
+        event.device ||
+        event.deviceInfo ||
+        {};
+
+    const rawNodeId =
+        event.nodeid ||
+        event.nodeId ||
+        event.node_id ||
+        event.meshNodeId ||
+        node._id ||
+        node.nodeid ||
+        node.nodeId ||
+        node.id ||
+        null;
 
     const nodeId =
-        event?.nodeid ||
-        event?.nodeId ||
-        event?.node?._id ||
-        event?.node?.nodeid ||
-        event?.node?.id ||
-        null;
+        rawNodeId !== null && rawNodeId !== undefined
+            ? String(rawNodeId).trim()
+            : null;
 
     return {
         action,
-        nodeId,
+        nodeId: nodeId || null,
         event
     };
+}
+
+// ==================================================
+// DETERMINE PC STATUS
+// ==================================================
+
+function getStatusFromEvent(action, event) {
+
+    // MeshCentral sends nodeconnect with a connection count.
+    // conn: 1 or greater = Online
+    // conn: 0 = Offline
+
+    if (action === 'nodeconnect') {
+        if (
+            event.conn !== undefined &&
+            event.conn !== null
+        ) {
+            const connectionCount = Number(event.conn);
+
+            if (
+                Number.isFinite(connectionCount) &&
+                connectionCount >= 0
+            ) {
+                return connectionCount > 0
+                    ? 'online'
+                    : 'offline';
+            }
+        }
+
+        // Fallback if conn is not included.
+        return 'online';
+    }
+
+    // Explicit disconnect event.
+    if (action === 'nodedisconnect') {
+        return 'offline';
+    }
+
+    // Other events must not change PC status.
+    return null;
 }
 
 // ==================================================
@@ -338,7 +630,28 @@ async function handleMeshCentralEvent(message) {
         event
     } = normalizeEvent(message);
 
-    if (!action) return;
+    if (!event) {
+        console.warn(
+            '[MESHCENTRAL EVENT] Invalid event received.'
+        );
+
+        return false;
+    }
+
+    if (!action) {
+        console.log(
+            '[MESHCENTRAL EVENT] Event without action:',
+            Object.keys(event)
+        );
+
+        if (DEBUG_EVENTS) {
+            console.log(
+                JSON.stringify(event, null, 2)
+            );
+        }
+
+        return false;
+    }
 
     const ignoredActions = [
         'msg',
@@ -346,54 +659,60 @@ async function handleMeshCentralEvent(message) {
         'wssessioncount'
     ];
 
-    if (ignoredActions.includes(action)) return;
+    if (ignoredActions.includes(action)) {
+        return false;
+    }
+
+    console.log(
+        `[MESHCENTRAL EVENT] Action: ${action} | Node: ${nodeId || 'Not available'}`
+    );
+
+    if (DEBUG_EVENTS) {
+        console.log(
+            '[MESHCENTRAL EVENT] Full event:',
+            JSON.stringify(event, null, 2)
+        );
+    }
 
     if (!nodeId) {
-        console.log(
-            'MeshCentral event received without node ID:',
-            action
+        console.warn(
+            `[MESHCENTRAL EVENT] Node ID not found for action: ${action}`
         );
 
-        return;
+        return false;
+    }
+
+    // Determine status using actual MeshCentral conn value.
+    const status = getStatusFromEvent(action, event);
+
+    if (!status) {
+        console.log(
+            `[MESHCENTRAL EVENT] No status change for action: ${action}`
+        );
+
+        return false;
     }
 
     console.log(
-        `MeshCentral event received: ${action} | ${nodeId}`
+        `[PC STATUS] Detected: ${nodeId} => ${status.toUpperCase()}`,
+        action === 'nodeconnect'
+            ? `| Connection count: ${event.conn}`
+            : ''
     );
 
-    let status = null;
-
-    if (action === 'nodeconnect') {
-        status = 'online';
-    } else if (action === 'nodedisconnect') {
-        status = 'offline';
-    }
-
-    if (!status) return;
-
-    console.log(
-        `Detected PC connection status: ${nodeId} => ${status}`
+    const updated = await updatePCStatus(
+        nodeId,
+        status
     );
 
-    await updatePCStatus(nodeId, status);
-
+    // Refresh IP only when the PC is online.
     if (status === 'online') {
         scheduleIPRefresh(nodeId);
     } else {
-        if (pendingIpRefresh.has(nodeId)) {
-            clearTimeout(
-                pendingIpRefresh.get(nodeId)
-            );
-
-            pendingIpRefresh.delete(nodeId);
-        }
-
-        console.log(
-            `PC disconnected. Pending IP refresh cancelled: ${nodeId}`
-        );
+        cancelIPRefresh(nodeId);
     }
 
-    return event;
+    return updated;
 }
 
 // ==================================================
@@ -406,7 +725,7 @@ function stopSyncTimer() {
         syncTimer = null;
 
         console.log(
-            'MeshCentral automatic sync timer stopped.'
+            '[MESHCENTRAL] Automatic sync timer stopped.'
         );
     }
 }
@@ -429,9 +748,14 @@ function stopEventListener() {
             session.stop_listening_to_events(
                 eventListenerStop
             );
+
+            console.log(
+                '[MESHCENTRAL] Event listener stopped.'
+            );
+
         } catch (error) {
             logError(
-                'Stopping MeshCentral event listener failed:',
+                '[MESHCENTRAL] Failed to stop event listener:',
                 error
             );
         }
@@ -445,10 +769,12 @@ function stopEventListener() {
 // ==================================================
 
 function scheduleReconnect() {
-    if (reconnectTimer || starting) return;
+    if (reconnectTimer || starting) {
+        return;
+    }
 
     console.log(
-        `Reconnecting to MeshCentral in ${RECONNECT_DELAY / 1000} seconds...`
+        `[MESHCENTRAL] Reconnecting in ${RECONNECT_DELAY / 1000} seconds...`
     );
 
     reconnectTimer = setTimeout(() => {
@@ -456,7 +782,7 @@ function scheduleReconnect() {
 
         startMeshCentralEvents().catch((error) => {
             logError(
-                'MeshCentral reconnect failed:',
+                '[MESHCENTRAL] Reconnection failed:',
                 error
             );
         });
@@ -465,13 +791,13 @@ function scheduleReconnect() {
 }
 
 // ==================================================
-// START MESHCENTRAL EVENT LISTENER
+// START EVENT LISTENER
 // ==================================================
 
 async function startMeshCentralEvents() {
     if (starting || session) {
         console.log(
-            'MeshCentral event listener already started.'
+            '[MESHCENTRAL] Event listener already started.'
         );
 
         return;
@@ -483,10 +809,9 @@ async function startMeshCentralEvents() {
 
     try {
         console.log('\n====================================');
-        console.log('Connecting to MeshCentral...');
+        console.log('[MESHCENTRAL] Connecting...');
         console.log('====================================');
 
-        // Validate required settings.
         const required = [
             'MESHCENTRAL_URL',
             'MESHCENTRAL_USER',
@@ -504,12 +829,11 @@ async function startMeshCentralEvents() {
             );
         }
 
-        // Use the SAME session creator as meshcentral.js.
         newSession = await createSession();
 
         if (!newSession) {
             throw new Error(
-                'MeshCentral Session.create returned an empty session.'
+                'MeshCentral session was not created.'
             );
         }
 
@@ -517,7 +841,7 @@ async function startMeshCentralEvents() {
             typeof newSession.listen_to_events !== 'function'
         ) {
             throw new Error(
-                'MeshCentral session does not support listen_to_events().'
+                'listen_to_events() is not available.'
             );
         }
 
@@ -525,24 +849,32 @@ async function startMeshCentralEvents() {
             typeof newSession.on_close !== 'function'
         ) {
             throw new Error(
-                'MeshCentral session does not support on_close().'
+                'on_close() is not available.'
             );
         }
 
         session = newSession;
 
         console.log(
-            'MeshCentral event session connected successfully.'
+            '[MESHCENTRAL] Event session connected.'
         );
 
-        // Register connection close handler.
+        // Handle session close.
         newSession.on_close((error) => {
-            logError(
-                'MeshCentral event connection closed:',
-                error
-            );
+            if (error) {
+                logError(
+                    '[MESHCENTRAL] Connection closed:',
+                    error
+                );
+            } else {
+                console.warn(
+                    '[MESHCENTRAL] Connection closed.'
+                );
+            }
 
-            if (session !== newSession) return;
+            if (session !== newSession) {
+                return;
+            }
 
             stopEventListener();
 
@@ -554,12 +886,12 @@ async function startMeshCentralEvents() {
             scheduleReconnect();
         });
 
-        // Register MeshCentral events.
+        // Register event listener.
         eventListenerStop = newSession.listen_to_events(
             (message) => {
                 handleMeshCentralEvent(message).catch((error) => {
                     logError(
-                        'MeshCentral event processing failed:',
+                        '[MESHCENTRAL] Event processing failed:',
                         error
                     );
                 });
@@ -567,24 +899,22 @@ async function startMeshCentralEvents() {
         );
 
         console.log(
-            'MeshCentral status event listener started successfully.'
+            '[MESHCENTRAL] Status event listener registered.'
         );
 
-        // Initial synchronization.
+        // Initial PC synchronization.
         try {
             await runDeviceSync();
-
         } catch (error) {
             logError(
-                'Initial MeshCentral sync failed:',
+                '[MESHCENTRAL] Initial synchronization failed:',
                 error
             );
         }
 
-        // Make sure session is still active.
         if (session !== newSession) {
             console.warn(
-                'MeshCentral session closed during initialization.'
+                '[MESHCENTRAL] Session closed during initialization.'
             );
 
             return;
@@ -597,7 +927,7 @@ async function startMeshCentralEvents() {
 
                 runDeviceSync().catch((error) => {
                     logError(
-                        'Scheduled MeshCentral sync failed:',
+                        '[MESHCENTRAL] Scheduled sync failed:',
                         error
                     );
                 });
@@ -606,22 +936,22 @@ async function startMeshCentralEvents() {
         }
 
         console.log(
-            `Automatic synchronization enabled: Every ${SYNC_INTERVAL / 60000} minute(s).`
+            `[MESHCENTRAL] Automatic sync: Every ${SYNC_INTERVAL / 60000} minute(s).`
         );
 
         console.log(
-            'MeshCentral event listener is READY.'
+            '[MESHCENTRAL] Event listener is READY.'
         );
 
     } catch (error) {
         logError(
-            'MeshCentral event listener failed:',
+            '[MESHCENTRAL] Event listener startup failed:',
             error
         );
 
         if (newSession) {
             try {
-                if (newSession === session) {
+                if (session === newSession) {
                     stopEventListener();
                     session = null;
                 }
@@ -630,7 +960,7 @@ async function startMeshCentralEvents() {
 
             } catch (closeError) {
                 logError(
-                    'MeshCentral session close failed:',
+                    '[MESHCENTRAL] Session close failed:',
                     closeError
                 );
             }
@@ -647,7 +977,7 @@ async function startMeshCentralEvents() {
 }
 
 // ==================================================
-// EXPORT
+// EXPORTS
 // ==================================================
 
 module.exports = {
