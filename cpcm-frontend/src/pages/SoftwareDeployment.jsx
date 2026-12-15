@@ -309,6 +309,99 @@ function getPCInfo(pc) {
   }
 }
 
+// Find the PC related to an installation-history record and prepare
+// the visible PC ID, assigned table and slot information.
+
+function getHistoryPCDetails(item, pcs = []) {
+  const historyPCId = pickValue(item, [
+    'pc_id',
+    'computer_id',
+    'target_pc_id',
+  ])
+
+  const historyPCName = pickValue(item, [
+    'pc_name',
+    'computer_name',
+    'hostname',
+  ])
+
+  // 1. First priority: Exact database ID match
+  let matchedPC = historyPCId !== null
+    ? pcs.find(
+        (pc) => String(pc.id) === String(historyPCId),
+      )
+    : null
+
+  // 2. Second priority: Display ID match
+  if (!matchedPC && historyPCId !== null) {
+    matchedPC = pcs.find(
+      (pc) =>
+        pc.display_id !== undefined &&
+        pc.display_id !== null &&
+        String(pc.display_id) === String(historyPCId),
+    )
+  }
+
+  // 3. Last priority: PC name match
+  if (!matchedPC && historyPCName) {
+    const sameNamePCs = pcs.filter(
+      (pc) =>
+        getPCName(pc).toLowerCase() ===
+        String(historyPCName).toLowerCase(),
+    )
+
+    // Only use name matching when it is unique
+    if (sameNamePCs.length === 1) {
+      matchedPC = sameNamePCs[0]
+    }
+  }
+
+  const source = matchedPC || item
+  const pcInfo = getPCInfo(source)
+
+  const pcId =
+    pickValue(matchedPC || {}, ['display_id', 'pc_number']) ||
+    pickValue(item, ['display_id', 'pc_display_id']) ||
+    pickValue(matchedPC || {}, ['id', 'pc_id']) ||
+    historyPCId
+
+  const location =
+    pcInfo.location ||
+    formatLocation(
+      pickValue(item, [
+        'location',
+        'table',
+        'table_no',
+        'table_number',
+        'lab',
+        'room',
+      ]),
+    )
+
+  const slot =
+    pcInfo.slot ||
+    formatSlot(
+      pickValue(item, [
+        'position',
+        'slot',
+        'slot_no',
+        'slot_number',
+        'position_slot',
+        'seat',
+      ]),
+    )
+
+  return {
+    pc: matchedPC,
+    pcName: matchedPC
+      ? getPCName(matchedPC)
+      : historyPCName || '—',
+    pcId: pcId || '—',
+    location: location || 'Not assigned',
+    slot: slot || 'Not assigned',
+  }
+}
+
 function getTargetId(item) {
   return item.target_id ?? item.id ?? null
 }
@@ -1411,13 +1504,18 @@ function SoftwareDeployment({
 
       if (!search) return true
 
+      const pcDetails = getHistoryPCDetails(item, pcs)
+
       return (
         String(item.software_name || '').toLowerCase().includes(search) ||
-        String(item.pc_name || '').toLowerCase().includes(search) ||
+        String(pcDetails.pcName || '').toLowerCase().includes(search) ||
+        String(pcDetails.pcId || '').toLowerCase().includes(search) ||
+        String(pcDetails.location || '').toLowerCase().includes(search) ||
+        String(pcDetails.slot || '').toLowerCase().includes(search) ||
         String(item.message || '').toLowerCase().includes(search)
       )
     })
-  }, [requests, histFilter, histSearch])
+  }, [requests, pcs, histFilter, histSearch])
 
   // --------------------------------------------------
   // Loading screen
@@ -2245,6 +2343,7 @@ function SoftwareDeployment({
               <tbody className={tbodyClass}>
                 {visibleHistory.map((item, index) => {
                   const targetId = getTargetId(item)
+                  const historyPC = getHistoryPCDetails(item, pcs)
                   const running = isInProgress(item.status)
                   const deletingThis =
                     deletingHistoryId !== null &&
@@ -2265,8 +2364,26 @@ function SoftwareDeployment({
                         </div>
                       </td>
 
-                      <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                        {item.pc_name || item.pc_id || '—'}
+                      <td className="px-5 py-4">
+                        <div className="min-w-[180px]">
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">
+                            {historyPC.pcName || '—'}
+                          </p>
+
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300">
+                              ID: {historyPC.pcId}
+                            </span>
+
+                            <span className="inline-flex items-center rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[10px] font-semibold text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300">
+                              {historyPC.location}
+                            </span>
+
+                            <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                              {historyPC.slot}
+                            </span>
+                          </div>
+                        </div>
                       </td>
 
                       <td className="px-5 py-4">

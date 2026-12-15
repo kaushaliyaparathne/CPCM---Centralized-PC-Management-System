@@ -28,41 +28,27 @@ function psQuote(value) {
     return "'" + String(value).replace(/'/g, "''") + "'";
 }
 
-function encodePowerShell(script) {
-    return Buffer
-        .from(script, 'utf16le')
-        .toString('base64');
-}
-
 // ==================================================
 // IPV4 VALIDATION
 // ==================================================
 
 function isValidIPv4(ip) {
-    if (typeof ip !== 'string') {
-        return false;
-    }
+    if (typeof ip !== 'string') return false;
 
     const value = ip.trim();
     const parts = value.split('.');
 
-    if (parts.length !== 4) {
-        return false;
-    }
+    if (parts.length !== 4) return false;
 
     const valid = parts.every(part => {
-        if (!/^\d+$/.test(part)) {
-            return false;
-        }
+        if (!/^\d+$/.test(part)) return false;
 
         const number = Number(part);
 
         return number >= 0 && number <= 255;
     });
 
-    if (!valid) {
-        return false;
-    }
+    if (!valid) return false;
 
     if (
         value.startsWith('127.') ||
@@ -76,7 +62,7 @@ function isValidIPv4(ip) {
 }
 
 // ==================================================
-// CREATE WELCOME NOTIFICATION SCRIPT
+// CREATE WELCOME NOTIFICATION SCRIPT (runs on the user's desktop)
 // ==================================================
 
 function createNotificationScript() {
@@ -118,7 +104,11 @@ finally {
 }
 
 // ==================================================
-// CREATE REMOTE NOTIFICATION SCRIPT
+// CREATE REMOTE SCRIPT (runs as SYSTEM, creates a task for the user)
+//
+// FIX: the cmdlets used "New-ScheduledTaskAction @{ ... }", which passes
+// a hashtable as a positional argument instead of splatting it.
+// Parameters are now stored in variables and splatted with @variable.
 // ==================================================
 
 function createRemoteScript(taskName, encodedNotification) {
@@ -143,7 +133,7 @@ try {
         New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
     }
 
-    $scriptText = [System.Text.Encoding]::Unicode.GetString(
+    $scriptText = [System.Text.Encoding]::UTF8.GetString(
         [System.Convert]::FromBase64String($encoded)
     )
 
@@ -151,30 +141,34 @@ try {
 
     $actionArgument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '"'
 
-    $action = New-ScheduledTaskAction @{
-        Execute = 'powershell.exe'
+    $actionParams = @{
+        Execute  = 'powershell.exe'
         Argument = $actionArgument
     }
+    $action = New-ScheduledTaskAction @actionParams
 
-    $principal = New-ScheduledTaskPrincipal @{
-        UserId = $loggedUser
+    $principalParams = @{
+        UserId    = $loggedUser
         LogonType = 'Interactive'
-        RunLevel = 'Limited'
+        RunLevel  = 'Limited'
     }
+    $principal = New-ScheduledTaskPrincipal @principalParams
 
-    $settings = New-ScheduledTaskSettingsSet @{
-        AllowStartIfOnBatteries = $true
+    $settingsParams = @{
+        AllowStartIfOnBatteries    = $true
         DontStopIfGoingOnBatteries = $true
-        ExecutionTimeLimit = (New-TimeSpan -Minutes 2)
+        ExecutionTimeLimit         = (New-TimeSpan -Minutes 2)
     }
+    $settings = New-ScheduledTaskSettingsSet @settingsParams
 
-    Register-ScheduledTask @{
-        TaskName = $taskName
-        Action = $action
+    $registerParams = @{
+        TaskName  = $taskName
+        Action    = $action
         Principal = $principal
-        Settings = $settings
-        Force = $true
-    } | Out-Null
+        Settings  = $settings
+        Force     = $true
+    }
+    Register-ScheduledTask @registerParams | Out-Null
 
     Start-ScheduledTask -TaskName $taskName
 
@@ -189,22 +183,25 @@ catch {
 
 // ==================================================
 // SEND WELCOME NOTIFICATION
+//
+// FIX: the notification script was Base64-encoded as UTF-16 twice and
+// wrapped in "powershell.exe -EncodedCommand", which produced a command
+// of ~11 KB. That can exceed Windows command-line limits. The inner
+// script is now UTF-8 Base64 and the remote script is sent directly
+// (MeshCentral already runs it with PowerShell because of
+// { powershell: true }).
 // ==================================================
 
 async function sendWelcomeNotification(session, nodeId, pcName) {
+    const label = pcName || nodeId;
+
     try {
         if (!session) {
-            return {
-                success: false,
-                reason: 'MeshCentral session is missing'
-            };
+            return { success: false, reason: 'MeshCentral session is missing' };
         }
 
         if (!nodeId) {
-            return {
-                success: false,
-                reason: 'PC node ID is missing'
-            };
+            return { success: false, reason: 'PC node ID is missing' };
         }
 
         const safeNodeId = String(nodeId)
@@ -213,63 +210,63 @@ async function sendWelcomeNotification(session, nodeId, pcName) {
 
         const taskName = `CPCM-Welcome-${safeNodeId}`;
 
-        const notificationScript =
-            createNotificationScript();
-
-        const encodedNotification =
-            encodePowerShell(notificationScript);
+        const encodedNotification = Buffer
+            .from(createNotificationScript(), 'utf8')
+            .toString('base64');
 
         const remoteScript = createRemoteScript(
             taskName,
             encodedNotification
         );
 
-        const encodedCommand =
-            encodePowerShell(remoteScript);
-
-        const remoteCommand =
-            'powershell.exe -NoProfile ' +
-            '-ExecutionPolicy Bypass ' +
-            '-EncodedCommand ' +
-            encodedCommand;
-
-        console.log(
-            `[CPCM Welcome] Sending notification to ${pcName || nodeId}`
-        );
+        console.log(`[CPCM Welcome] Sending notification to ${label}`);
 
         const result = await session.run_command(
             nodeId,
-            remoteCommand,
+            remoteScript,
             { powershell: true },
             COMMAND_TIMEOUT
         );
 
-        console.log(
-            `[CPCM Welcome] Remote command returned for ${pcName || nodeId}`
-        );
+        const output = JSON.stringify(result ?? '');
 
-        return {
-            success: true,
-            pcName: pcName || nodeId,
-            output: result
-        };
+        if (output.includes('CPCM_NOTIFY_ERROR')) {
+            console.error(`[CPCM Welcome] Remote error on ${label}:`, output);
 
+            return {
+                success: false,
+                pcName: label,
+                reason: 'remote_script_error',
+                output: result
+            };
+        }
+
+        if (output.includes('CPCM_NOTIFY_SKIPPED_NO_LOGGED_IN_USER')) {
+            console.log(`[CPCM Welcome] ${label}: No logged-in user. Skipped.`);
+
+            return {
+                success: false,
+                pcName: label,
+                reason: 'no_logged_in_user',
+                output: result
+            };
+        }
+
+        console.log(`[CPCM Welcome] Remote command returned for ${label}`);
+
+        return { success: true, pcName: label, output: result };
     } catch (error) {
-        console.error(
-            `[CPCM Welcome] Failed for ${pcName || nodeId}:`,
-            error.message
-        );
+        console.error(`[CPCM Welcome] Failed for ${label}:`, error.message);
 
-        return {
-            success: false,
-            pcName: pcName || nodeId,
-            reason: error.message
-        };
+        return { success: false, pcName: label, reason: error.message };
     }
 }
 
 // ==================================================
 // CREATE MESHCENTRAL SESSION
+//
+// FIX: libmeshctrl is loaded with dynamic import() like in
+// meshcentral-backup.js. require() fails when the package is ESM-only.
 // ==================================================
 
 async function createSession() {
@@ -283,15 +280,13 @@ async function createSession() {
         );
     }
 
-    const { Session } = require('libmeshctrl');
+    const { Session } = await import('libmeshctrl');
 
     return await Session.create(url, {
         user,
         password,
         ...(process.env.MESHCENTRAL_DOMAIN
-            ? {
-                domain: process.env.MESHCENTRAL_DOMAIN
-            }
+            ? { domain: process.env.MESHCENTRAL_DOMAIN }
             : {})
     });
 }
@@ -300,13 +295,9 @@ async function createSession() {
 // BACKUP SYNC MODULE LOADER
 //
 // The real synchronization code lives in meshcentral-backup.js.
-// That module keeps its own "busy" state. If one sync hangs, that
-// state can stay "busy" forever and every later sync is refused.
-//
-// To recover automatically, this loader tracks the sync calls that
-// have not finished yet. When one has been running longer than
-// SYNC_STUCK_AFTER_MS, the backup module is reloaded from disk,
-// which gives it a fresh (not busy) state.
+// If one sync hangs, it is detected after SYNC_STUCK_AFTER_MS and the
+// module is reloaded from disk. (meshcentral-backup.js now also has its
+// own timeouts, so hangs are much less likely.)
 //
 // SYNC_STUCK_AFTER_MS must be larger than the sync timeout in
 // meshcentral-events.js (40 seconds).
@@ -411,10 +402,7 @@ async function refreshAllDeviceIPs() {
 
 async function refreshDeviceIP(nodeId, session) {
     if (!nodeId || !session) {
-        return {
-            success: false,
-            reason: 'invalid_parameters'
-        };
+        return { success: false, reason: 'invalid_parameters' };
     }
 
     try {
@@ -428,10 +416,7 @@ async function refreshDeviceIP(nodeId, session) {
         );
 
         if (registeredPCs.length === 0) {
-            return {
-                success: false,
-                reason: 'not_registered'
-            };
+            return { success: false, reason: 'not_registered' };
         }
 
         const pc = registeredPCs[0];
@@ -445,23 +430,21 @@ async function refreshDeviceIP(nodeId, session) {
             response;
 
         if (!node || typeof node !== 'object') {
-            return {
-                success: false,
-                reason: 'not_registered'
-            };
+            return { success: false, reason: 'not_registered' };
         }
 
-        // Do not run IP update when MeshCentral
-        // explicitly confirms that the agent is offline.
+        // Skip when MeshCentral explicitly says the agent is offline.
+        // "conn" is a bitmask: bit 1 = mesh agent connected.
+        const connValue = node.conn;
+
         if (
-            node.conn !== undefined &&
-            node.conn !== null &&
-            Number(node.conn) === 0
+            (connValue !== undefined &&
+                connValue !== null &&
+                Number.isFinite(Number(connValue)) &&
+                (Number(connValue) & 1) === 0) ||
+            node.connected === false
         ) {
-            return {
-                success: false,
-                reason: 'agent_offline'
-            };
+            return { success: false, reason: 'agent_offline' };
         }
 
         const possibleIPs = [
@@ -475,10 +458,7 @@ async function refreshDeviceIP(nodeId, session) {
         const ipAddress = possibleIPs.find(isValidIPv4);
 
         if (!ipAddress) {
-            return {
-                success: false,
-                reason: 'no_ip'
-            };
+            return { success: false, reason: 'no_ip' };
         }
 
         if (ipAddress === pc.ip_address) {
@@ -497,11 +477,7 @@ async function refreshDeviceIP(nodeId, session) {
              SET ip_address = ?
              WHERE id = ?
                AND meshcentral_node_id = ?`,
-            [
-                ipAddress,
-                pc.id,
-                String(nodeId)
-            ]
+            [ipAddress, pc.id, String(nodeId)]
         );
 
         if (updateResult.affectedRows > 0) {
@@ -517,22 +493,15 @@ async function refreshDeviceIP(nodeId, session) {
             pcName: pc.pc_name,
             ipAddress
         };
-
     } catch (error) {
         if (
             error.message &&
             error.message.toLowerCase().includes('invalid device')
         ) {
-            return {
-                success: false,
-                reason: 'not_registered'
-            };
+            return { success: false, reason: 'not_registered' };
         }
 
-        console.error(
-            `[CPCM IP] Failed for ${nodeId}:`,
-            error.message
-        );
+        console.error(`[CPCM IP] Failed for ${nodeId}:`, error.message);
 
         throw error;
     }

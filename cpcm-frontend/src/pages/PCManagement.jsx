@@ -46,6 +46,13 @@ const AUTO_REFRESH_MS = 5000
 
 const NOT_ASSIGNED = 'Not assigned'
 
+// All / Online / Offline filter buttons
+const PC_STATUS_TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'online', label: 'Online' },
+  { value: 'offline', label: 'Offline' },
+]
+
 // ==================================================
 // SHARED TABLE MANAGEMENT CONFIGURATION
 // (keep these identical to TableManagement.jsx)
@@ -448,6 +455,36 @@ function StatusBadge({ status }) {
       <span className={`h-2 w-2 rounded-full ${item.dot}`} />
       {item.label}
     </span>
+  )
+}
+
+// All / Online / Offline filter buttons with PC counts.
+function StatusFilter({ value, onChange, counts }) {
+  return (
+    <div
+      role="group"
+      aria-label="Filter PCs by status"
+      className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60"
+    >
+      {PC_STATUS_TABS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          aria-pressed={value === option.value}
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            value === option.value
+              ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300'
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          {option.label}
+          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+            {counts[option.value]}
+          </span>
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -1515,11 +1552,19 @@ function PCManagement({
   const unknownCount = pcList.length - onlineCount - offlineCount
   const totalCount = pcList.length
 
+  // Counts shown on the All / Online / Offline filter buttons.
+  const statusCounts = {
+    all: totalCount,
+    online: onlineCount,
+    offline: offlineCount,
+  }
+
   const percent = (value) =>
     totalCount > 0 ? Math.round((value / totalCount) * 100) : 0
 
   // ==================================================
   // SEARCH AND FILTER
+  // (pcList is already in ascending display_id order)
   // ==================================================
 
   const filteredPCs = useMemo(() => {
@@ -2301,7 +2346,7 @@ function PCManagement({
               </div>
             </div>
 
-            <div className="flex flex-col gap-3 sm:flex-row">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <div className="relative">
                 <Search
                   size={17}
@@ -2318,17 +2363,11 @@ function PCManagement({
                 />
               </div>
 
-              <select
+              <StatusFilter
                 value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
-                aria-label="Filter PCs by status"
-                className={`${inputClass} sm:w-44`}
-              >
-                <option value="all">All statuses</option>
-                <option value="online">Online</option>
-                <option value="offline">Offline</option>
-                <option value="unknown">Unknown</option>
-              </select>
+                onChange={setStatusFilter}
+                counts={statusCounts}
+              />
             </div>
           </div>
 

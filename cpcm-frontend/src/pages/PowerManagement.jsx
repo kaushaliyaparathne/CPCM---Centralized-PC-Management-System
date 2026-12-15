@@ -32,6 +32,12 @@ const API_URL = (
 const PC_API_URL = `${API_URL}/api/pcs`
 const POWER_API_URL = `${API_URL}/api/power`
 
+const PC_STATUS_TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'online', label: 'Online' },
+  { value: 'offline', label: 'Offline' },
+]
+
 // ==========================================
 // COMMON CPCM DESIGN
 // ==========================================
@@ -122,6 +128,36 @@ function getPCArray(data) {
   )
 }
 
+// Numeric display id of a PC. It is only used for ordering the list;
+// the real database `id` is never changed and is still sent to the API.
+// Falls back to the real id when display_id is missing.
+function getPCDisplayId(pc) {
+  const raw = pc?.display_id ?? pc?.displayId ?? pc?.id
+  const value = Number(raw)
+
+  return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER
+}
+
+// Ascending by display_id (real id only breaks ties).
+function comparePCsByDisplayId(a, b) {
+  const diff = getPCDisplayId(a) - getPCDisplayId(b)
+
+  if (diff !== 0) return diff
+
+  const idA = Number(a?.id)
+  const idB = Number(b?.id)
+
+  if (Number.isFinite(idA) && Number.isFinite(idB)) {
+    return idA - idB
+  }
+
+  return String(a?.id ?? '').localeCompare(
+    String(b?.id ?? ''),
+    undefined,
+    { numeric: true, sensitivity: 'base' },
+  )
+}
+
 // ==========================================
 // STATUS BADGE
 // ==========================================
@@ -151,6 +187,39 @@ function StatusBadge({ status }) {
       <span className={`h-2 w-2 rounded-full ${dots[status] || dots.Unknown}`} />
       {status}
     </span>
+  )
+}
+
+// ==========================================
+// STATUS FILTER (All / Online / Offline)
+// ==========================================
+
+function StatusFilter({ value, onChange, counts }) {
+  return (
+    <div
+      role="group"
+      aria-label="Filter computers by status"
+      className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60"
+    >
+      {PC_STATUS_TABS.map(option => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          aria-pressed={value === option.value}
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            value === option.value
+              ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300'
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          {option.label}
+          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+            {counts[option.value]}
+          </span>
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -212,6 +281,7 @@ function PowerManagement({ authToken, onLogout }) {
   const [pcs, setPcs] = useState([])
   const [selectedIds, setSelectedIds] = useState([])
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -322,34 +392,54 @@ function PowerManagement({ authToken, onLogout }) {
   }, [loadPCs])
 
   // ==========================================
+  // COUNTS
+  // ==========================================
+
+  const statusCounts = useMemo(() => {
+    const online = pcs.filter(pc => getStatus(pc) === 'Online').length
+    const offline = pcs.filter(pc => getStatus(pc) === 'Offline').length
+
+    return {
+      all: pcs.length,
+      online,
+      offline,
+      unknown: pcs.length - online - offline,
+    }
+  }, [pcs])
+
+  const onlineCount = statusCounts.online
+  const offlineCount = statusCounts.offline
+  const unknownCount = statusCounts.unknown
+  const totalCount = statusCounts.all
+
+  const percent = value =>
+    totalCount > 0
+      ? Math.round((value / totalCount) * 100)
+      : 0
+
+  // ==========================================
   // FILTER + SORT PCs
+  // Status: All / Online / Offline.
   // Search: name, IP, table, slot, OS.
-  // Order: PC ID ascending.
+  // Order: display_id ascending.
   // ==========================================
 
   const filteredPCs = useMemo(() => {
     const query = search.trim().toLowerCase()
 
-    const list = query
-      ? pcs.filter(pc => getPCSearchText(pc).includes(query))
-      : pcs
+    const list = pcs.filter(pc => {
+      const status = getStatus(pc)
 
-    // Display PCs in ascending PC ID order.
-    return [...list].sort((a, b) => {
-      const idA = Number(a.id)
-      const idB = Number(b.id)
+      if (statusFilter === 'online' && status !== 'Online') return false
+      if (statusFilter === 'offline' && status !== 'Offline') return false
 
-      if (Number.isFinite(idA) && Number.isFinite(idB)) {
-        return idA - idB
-      }
+      if (!query) return true
 
-      return String(a.id ?? '').localeCompare(
-        String(b.id ?? ''),
-        undefined,
-        { numeric: true, sensitivity: 'base' },
-      )
+      return getPCSearchText(pc).includes(query)
     })
-  }, [pcs, search])
+
+    return [...list].sort(comparePCsByDisplayId)
+  }, [pcs, search, statusFilter])
 
   const selectedPCs = useMemo(
     () =>
@@ -375,26 +465,7 @@ function PowerManagement({ authToken, onLogout }) {
   const someSelected =
     selectedVisibleCount > 0 && !allSelected
 
-  // ==========================================
-  // COUNTS
-  // ==========================================
-
-  const onlineCount = pcs.filter(
-    pc => getStatus(pc) === 'Online'
-  ).length
-
-  const offlineCount = pcs.filter(
-    pc => getStatus(pc) === 'Offline'
-  ).length
-
-  const unknownCount = pcs.length - onlineCount - offlineCount
-
-  const totalCount = pcs.length
-
-  const percent = value =>
-    totalCount > 0
-      ? Math.round((value / totalCount) * 100)
-      : 0
+  const filtersActive = Boolean(search.trim()) || statusFilter !== 'all'
 
   // ==========================================
   // PC SELECTION
@@ -811,6 +882,12 @@ function PowerManagement({ authToken, onLogout }) {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
+            <StatusFilter
+              value={statusFilter}
+              onChange={setStatusFilter}
+              counts={statusCounts}
+            />
+
             <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
               {selectedIds.length} Selected
             </span>
@@ -820,7 +897,7 @@ function PowerManagement({ authToken, onLogout }) {
             </span>
 
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {filteredPCs.length} computers shown
+              {filteredPCs.length} computers shown · Sorted by display ID
             </span>
           </div>
         </div>
@@ -926,8 +1003,8 @@ function PowerManagement({ authToken, onLogout }) {
                     </p>
 
                     <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-                      {search
-                        ? 'Try a different search term.'
+                      {filtersActive
+                        ? 'Try a different search term or status filter.'
                         : 'No computers are available from the backend.'}
                     </p>
                   </td>

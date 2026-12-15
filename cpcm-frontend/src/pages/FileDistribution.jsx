@@ -40,7 +40,6 @@ import { useAlert } from '../context/AlertContext'
 import {
   LocationLabel,
   SlotBadge,
-  comparePCsByLocation,
   getLocationSummary,
   getPCSearchText,
 } from './PCLocationInfo'
@@ -59,6 +58,12 @@ const MAIN_RECEIVED_FOLDER = 'C:\\CPCM\\CPCM-Received'
 const RECEIVED_HISTORY_KEY = 'cpcm-received-file-history'
 
 const EMPTY_LIST = []
+
+const PC_STATUS_TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'online', label: 'Online' },
+  { value: 'offline', label: 'Offline' },
+]
 
 const DEFAULT_HISTORY_FILTERS = {
   search: '',
@@ -85,12 +90,6 @@ const BLOCKED_FILE_MESSAGE =
 
 const SESSION_EXPIRED_MESSAGE =
   'Session expired. Please log out and log in again.'
-
-const PC_STATUS_ORDER = {
-  online: 0,
-  unknown: 1,
-  offline: 2,
-}
 
 // ==================================================
 // DESIGN
@@ -310,14 +309,30 @@ function getPCOS(pc) {
   return ''
 }
 
-// Online first, then by table, slot and name.
-function comparePCsForTransfer(a, b) {
-  const statusA = PC_STATUS_ORDER[getPCStatus(a.status)]
-  const statusB = PC_STATUS_ORDER[getPCStatus(b.status)]
+// ==================================================
+// PC DISPLAY ID
+//
+// display_id is only used for showing and ordering PCs
+// (in ascending order). The real database `id` is never
+// changed and is still the value sent to the API.
+// ==================================================
 
-  if (statusA !== statusB) return statusA - statusB
+// Numeric display id of a PC. Falls back to the real id when
+// display_id is missing, so the PC is still sorted sensibly.
+function getPCDisplayId(pc) {
+  const raw = pc?.display_id ?? pc?.displayId ?? pc?.id
+  const value = Number(raw)
 
-  return comparePCsByLocation(a, b)
+  return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER
+}
+
+// Ascending by display_id (real id only breaks ties).
+function comparePCsByDisplayId(a, b) {
+  const diff = getPCDisplayId(a) - getPCDisplayId(b)
+
+  if (diff !== 0) return diff
+
+  return Number(a?.id) - Number(b?.id) || 0
 }
 
 function readReceivedHistory() {
@@ -417,7 +432,8 @@ function FileDistribution({
   const [remoteFiles, setRemoteFiles] = useState([])
   const [remoteSearch, setRemoteSearch] = useState('')
   const [sourceSearch, setSourceSearch] = useState('')
-  const [sourceFilter, setSourceFilter] = useState('all')
+  const [sourceFilter, setSourceFilter] = useState('online')
+  const [targetFilter, setTargetFilter] = useState('all')
   const [selectedRemoteFiles, setSelectedRemoteFiles] = useState([])
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [receivingFiles, setReceivingFiles] = useState(false)
@@ -441,15 +457,22 @@ function FileDistribution({
     : null
 
   // ==================================================
-  // PC LISTS - ONLINE FIRST, THEN TABLE AND SLOT
+  // PC LISTS
   // ==================================================
 
-  const receivedPCs = useMemo(
-    () => [...pcs].sort(comparePCsForTransfer),
+  // Every PC in ascending display_id order (the real id is not touched).
+  const sortedPCs = useMemo(
+    () => [...pcs].sort(comparePCsByDisplayId),
     [pcs],
   )
 
-  const sourceCounts = useMemo(
+  const onlinePCs = useMemo(
+    () => pcs.filter((pc) => getPCStatus(pc.status) === 'online'),
+    [pcs],
+  )
+
+  // Counts for the All / Online / Offline filter buttons.
+  const statusCounts = useMemo(
     () => ({
       all: pcs.length,
       online: pcs.filter((pc) => getPCStatus(pc.status) === 'online').length,
@@ -458,10 +481,11 @@ function FileDistribution({
     [pcs],
   )
 
+  // File Receive - Select PC (All / Online / Offline, by display_id)
   const sourcePCs = useMemo(() => {
     const term = sourceSearch.trim().toLowerCase()
 
-    return receivedPCs.filter((pc) => {
+    return sortedPCs.filter((pc) => {
       const status = getPCStatus(pc.status)
 
       if (sourceFilter === 'online' && status !== 'online') return false
@@ -471,25 +495,31 @@ function FileDistribution({
 
       return (
         getPCSearchText(pc).includes(term) ||
-        getPCOS(pc).toLowerCase().includes(term)
+        getPCOS(pc).toLowerCase().includes(term) ||
+        String(pc.pc_name || '').toLowerCase().includes(term) ||
+        String(pc.id).includes(term)
       )
     })
-  }, [receivedPCs, sourceSearch, sourceFilter])
+  }, [sortedPCs, sourceSearch, sourceFilter])
 
+  // File Share - Select Target PCs (All / Online / Offline, by display_id)
   const filteredPCs = useMemo(() => {
     const term = search.trim().toLowerCase()
 
-    return [...pcs]
-      .filter((pc) => {
-        if (!term) return true
+    return sortedPCs.filter((pc) => {
+      const status = getPCStatus(pc.status)
 
-        return (
-          getPCSearchText(pc).includes(term) ||
-          getPCOS(pc).toLowerCase().includes(term)
-        )
-      })
-      .sort(comparePCsForTransfer)
-  }, [pcs, search])
+      if (targetFilter === 'online' && status !== 'online') return false
+      if (targetFilter === 'offline' && status !== 'offline') return false
+
+      if (!term) return true
+
+      return (
+        getPCSearchText(pc).includes(term) ||
+        getPCOS(pc).toLowerCase().includes(term)
+      )
+    })
+  }, [sortedPCs, search, targetFilter])
 
   // Remove selected PCs that no longer exist in the PC list.
   useEffect(() => {
@@ -1491,10 +1521,19 @@ function FileDistribution({
                   )}
                 </div>
 
-                <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                  {filteredPCs.length} computer(s) shown · Online computers are
-                  listed first
-                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {filteredPCs.length} computer(s) shown · Sorted by display
+                    ID
+                  </p>
+
+                  <StatusFilter
+                    value={targetFilter}
+                    onChange={setTargetFilter}
+                    counts={statusCounts}
+                    tone="blue"
+                  />
+                </div>
 
                 <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
                   {loadingPCs ? (
@@ -1686,11 +1725,15 @@ function FileDistribution({
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <SummaryCard
               icon={Monitor}
-              label="Registered PCs"
-              value={pcs.length}
-              note="Total registered computers"
+              label="Online PCs"
+              value={onlinePCs.length}
+              note={`${pcs.length} registered computers`}
               color="blue"
-              share={pcs.length > 0 ? 100 : 0}
+              share={
+                pcs.length > 0
+                  ? Math.round((onlinePCs.length / pcs.length) * 100)
+                  : 0
+              }
             />
 
             <SummaryCard
@@ -1750,11 +1793,11 @@ function FileDistribution({
                 <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
                   <div>
                     <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                      Select Source Sub PC
+                      File Receive – Select PC
                     </p>
 
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {sourcePCs.length} computer(s) shown · Choose one
+                      {sourcePCs.length} computer(s) shown · Sorted by display ID · Choose one
                       computer to browse its files
                     </p>
                   </div>
@@ -1776,30 +1819,12 @@ function FileDistribution({
                       />
                     </div>
 
-                    <div className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60">
-                      {[
-                        { value: 'all', label: 'All' },
-                        { value: 'online', label: 'Online' },
-                        { value: 'offline', label: 'Offline' },
-                      ].map((option) => (
-                        <button
-                          key={option.value}
-                          type="button"
-                          onClick={() => setSourceFilter(option.value)}
-                          aria-pressed={sourceFilter === option.value}
-                          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                            sourceFilter === option.value
-                              ? 'bg-white text-emerald-700 shadow-sm dark:bg-slate-800 dark:text-emerald-300'
-                              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          {option.label}
-                          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
-                            {sourceCounts[option.value]}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+                    <StatusFilter
+                      value={sourceFilter}
+                      onChange={setSourceFilter}
+                      counts={statusCounts}
+                      tone="green"
+                    />
 
                     <button
                       type="button"
@@ -1836,6 +1861,8 @@ function FileDistribution({
                       </p>
 
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span>ID: {selectedRemotePC.id}</span>
+
                         <span>
                           {selectedRemotePC.ip_address || 'No IP address'}
                         </span>
@@ -1867,14 +1894,14 @@ function FileDistribution({
                   </div>
                 )}
 
-                {selectedRemotePC && selectedRemotePCStatus === 'offline' && (
+                {selectedRemotePC && selectedRemotePCStatus !== 'online' && (
                   <p className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
                     <AlertCircle size={14} />
-                    This computer is offline. Its files may not be readable.
+                    This computer is not online. Its files may not be readable.
                   </p>
                 )}
 
-                {/* Source PC table */}
+                {/* Source PC table - All / Online / Offline, ascending by display_id */}
 
                 <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
                   {loadingPCs ? (
@@ -1916,6 +1943,8 @@ function FileDistribution({
 
                         <tbody className={tbodyClass}>
                           {sourcePCs.map((pc) => {
+                            // `id` is the real database id (used for API calls).
+                            // `display_id` is only used for showing / ordering.
                             const id = String(pc.id)
                             const checked = String(remotePCId) === id
                             const status = getPCStatus(pc.status)
@@ -2228,6 +2257,44 @@ function FileDistribution({
         CPCM · Centralized PC Management System
       </p>
     </main>
+  )
+}
+
+// ==================================================
+// STATUS FILTER (All / Online / Offline)
+// ==================================================
+
+function StatusFilter({ value, onChange, counts, tone = 'blue' }) {
+  const activeText =
+    tone === 'green'
+      ? 'text-emerald-700 dark:text-emerald-300'
+      : 'text-blue-700 dark:text-blue-300'
+
+  return (
+    <div
+      role="group"
+      aria-label="Filter computers by status"
+      className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60"
+    >
+      {PC_STATUS_TABS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          aria-pressed={value === option.value}
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            value === option.value
+              ? `bg-white shadow-sm dark:bg-slate-800 ${activeText}`
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          {option.label}
+          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+            {counts[option.value]}
+          </span>
+        </button>
+      ))}
+    </div>
   )
 }
 
