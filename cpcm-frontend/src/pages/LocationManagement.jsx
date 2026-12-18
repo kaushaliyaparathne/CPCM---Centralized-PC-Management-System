@@ -40,6 +40,12 @@ const LEGACY_SLOTS_STORAGE_KEY = 'cpcm-lab-pc-slots'
 const DEFAULT_LOCATION = 'Computer Lab 01'
 const TABLE_CAPACITY = 6
 
+// The PC connected to Table 01 / Slot 5 is the Main PC.
+// It is shown as "Main PC" instead of its computer name.
+const MAIN_PC_TABLE_NAME = 'Table 01'
+const MAIN_PC_SLOT = 5
+const MAIN_PC_LABEL = 'Main PC'
+
 const EMPTY_LIST = []
 
 const DEFAULT_TABLES = Array.from({ length: 8 }, (_, index) => ({
@@ -144,6 +150,23 @@ function normalizePCStatus(status) {
   }
 
   return 'unknown'
+}
+
+// ==================================================
+// MAIN PC HELPER
+// ==================================================
+
+// Optional: the backend can mark the Main PC itself (is_main_pc = true).
+// When no PC is marked, the PC in Table 01 / Slot 5 is the Main PC.
+function isFlaggedMainPC(pc) {
+  const value = pc?.is_main_pc ?? pc?.is_main ?? pc?.isMainPC
+
+  return (
+    value === true ||
+    value === 1 ||
+    value === '1' ||
+    String(value).toLowerCase() === 'true'
+  )
 }
 
 // ==================================================
@@ -468,6 +491,35 @@ function LocationManagement({
   }, [tableDetails])
 
   // ==================================================
+  // MAIN PC
+  // The PC connected to Table 01 / Slot 5 (or a PC the backend marks with
+  // is_main_pc) is shown as "Main PC". Its real database id and computer
+  // name are not changed - only the displayed label.
+  // ==================================================
+
+  const mainPCId = useMemo(() => {
+    const flagged = pcs.find(isFlaggedMainPC)
+
+    if (flagged) return String(flagged.id)
+
+    const mainTable = tableDetails.find(
+      (table) =>
+        table.name.trim().toLowerCase() === MAIN_PC_TABLE_NAME.toLowerCase(),
+    )
+
+    const mainPC = mainTable?.slots[MAIN_PC_SLOT - 1]
+
+    return mainPC ? String(mainPC.id) : null
+  }, [pcs, tableDetails])
+
+  const isMainPC = (pc) =>
+    mainPCId !== null && String(pc?.id) === mainPCId
+
+  // Name shown on screen: "Main PC" or the normal computer name.
+  const getPCLabel = (pc) =>
+    isMainPC(pc) ? MAIN_PC_LABEL : pc?.pc_name || `PC ${pc?.id}`
+
+  // ==================================================
   // ONE-TIME MIGRATION
   //
   // PCs that are assigned to a table but have no slot in the database
@@ -564,9 +616,15 @@ function LocationManagement({
     const query = search.trim().toLowerCase()
 
     return pcs.filter((pc) => {
+      const mainLabel =
+        mainPCId !== null && String(pc.id) === mainPCId
+          ? MAIN_PC_LABEL
+          : ''
+
       const matchesSearch =
         String(pc.pc_name || '').toLowerCase().includes(query) ||
-        String(pc.ip_address || '').toLowerCase().includes(query)
+        String(pc.ip_address || '').toLowerCase().includes(query) ||
+        mainLabel.toLowerCase().includes(query)
 
       const assignedTable = tables.find(
         (table) =>
@@ -582,7 +640,7 @@ function LocationManagement({
 
       return matchesSearch && matchesTable
     })
-  }, [pcs, search, selectedTable, tables])
+  }, [pcs, search, selectedTable, tables, mainPCId])
 
   // ==================================================
   // ASSIGN / UNASSIGN PC
@@ -646,6 +704,9 @@ function LocationManagement({
       newSlot = freeIndex === -1 ? null : freeIndex + 1
     }
 
+    // Name shown in messages before the move.
+    const displayName = getPCLabel(pc)
+
     try {
       setSaving(true)
 
@@ -675,11 +736,11 @@ function LocationManagement({
         })
 
         showAlert(
-          `${pc.pc_name} assigned to ${targetTable.name} (slot ${newSlot}) successfully.`,
+          `${displayName} assigned to ${targetTable.name} (slot ${newSlot}) successfully.`,
           'success',
         )
       } else {
-        showAlert(`${pc.pc_name} unassigned successfully.`, 'success')
+        showAlert(`${displayName} unassigned successfully.`, 'success')
       }
     } catch (err) {
       console.error('PC assignment error:', err)
@@ -713,6 +774,10 @@ function LocationManagement({
 
     const occupant = layout[slot - 1]
     const oldSlot = currentIndex === -1 ? null : currentIndex + 1
+
+    // Names shown in messages before the move.
+    const displayName = getPCLabel(pc)
+    const occupantName = occupant ? getPCLabel(occupant) : ''
 
     try {
       setSaving(true)
@@ -748,8 +813,8 @@ function LocationManagement({
 
       showAlert(
         occupant
-          ? `${pc.pc_name} is now in slot ${slot} (swapped with ${occupant.pc_name}).`
-          : `${pc.pc_name} is now in slot ${slot} of ${table.name}.`,
+          ? `${displayName} is now in slot ${slot} (swapped with ${occupantName}).`
+          : `${displayName} is now in slot ${slot} of ${table.name}.`,
         'success',
       )
     } catch (err) {
@@ -1179,7 +1244,7 @@ function LocationManagement({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {tableDetails.map((table) => {
                   const selected =
                     String(selectedTable) === String(table.id)
@@ -1274,20 +1339,24 @@ function LocationManagement({
                                 className={`flex min-w-0 flex-col items-center justify-center rounded-lg border px-1 py-3 ${slotStyle}`}
                                 title={
                                   pc
-                                    ? `Slot ${index + 1}: ${pc.pc_name || `PC ${pc.id}`} - ${status}`
+                                    ? `Slot ${index + 1}: ${getPCLabel(pc)} - ${status}`
                                     : `Slot ${index + 1}: Empty`
                                 }
                               >
                                 {pc ? (
                                   <>
-                                    <MonitorCheck size={20} />
+                                    {isMainPC(pc) ? (
+                                      <Server size={20} />
+                                    ) : (
+                                      <MonitorCheck size={20} />
+                                    )}
 
                                     <span className="mt-1 text-[10px] font-bold">
                                       Slot {index + 1}
                                     </span>
 
                                     <span className="w-full truncate text-center text-[9px] font-medium opacity-80">
-                                      {pc.pc_name || `PC ${pc.id}`}
+                                      {getPCLabel(pc)}
                                     </span>
                                   </>
                                 ) : (
@@ -1492,6 +1561,8 @@ function LocationManagement({
               {filteredPCs.map((pc) => {
                 const status = normalizePCStatus(pc.status)
                 const assignedTable = getTableForPC(pc)
+                const main = isMainPC(pc)
+                const label = getPCLabel(pc)
 
                 const tableDetail = assignedTable
                   ? tableDetails.find(
@@ -1512,14 +1583,19 @@ function LocationManagement({
                         <span
                           className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${pcIconStyles[status]}`}
                         >
-                          <Monitor size={18} strokeWidth={1.8} />
+                          {main ? (
+                            <Server size={18} strokeWidth={1.8} />
+                          ) : (
+                            <Monitor size={18} strokeWidth={1.8} />
+                          )}
                         </span>
 
                         <div>
-                          <p>{pc.pc_name || `PC ${pc.id}`}</p>
+                          <p>{label}</p>
 
                           <p className="mt-0.5 text-xs font-normal text-slate-400 dark:text-slate-500">
                             ID: {pc.id}
+                            {main && pc.pc_name ? ` · ${pc.pc_name}` : ''}
                           </p>
                         </div>
                       </div>
@@ -1541,7 +1617,7 @@ function LocationManagement({
                           onChange={(e) =>
                             handleAssignment(pc.id, e.target.value)
                           }
-                          aria-label={`Assign ${pc.pc_name || `PC ${pc.id}`} to a table`}
+                          aria-label={`Assign ${label} to a table`}
                           className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
                         >
                           <option value="">Unassigned</option>
@@ -1583,7 +1659,7 @@ function LocationManagement({
                             onChange={(e) =>
                               handleSlotChange(pc, e.target.value)
                             }
-                            aria-label={`Choose the slot of ${pc.pc_name || `PC ${pc.id}`} in ${assignedTable.name}`}
+                            aria-label={`Choose the slot of ${label} in ${assignedTable.name}`}
                             className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
                           >
                             {Array.from(
@@ -1602,7 +1678,7 @@ function LocationManagement({
                                     value={slotNumber}
                                   >
                                     {takenByOther
-                                      ? `Slot ${slotNumber} - swap with ${occupant.pc_name || `PC ${occupant.id}`}`
+                                      ? `Slot ${slotNumber} - swap with ${getPCLabel(occupant)}`
                                       : `Slot ${slotNumber}`}
                                   </option>
                                 )

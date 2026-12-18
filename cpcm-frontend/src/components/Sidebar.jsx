@@ -15,6 +15,7 @@ import {
   ClipboardList,
   Settings,
   Bell,
+  ChartNoAxesCombined,
 } from 'lucide-react'
 
 const API_URL = (
@@ -29,6 +30,7 @@ const menuItems = [
   { id: 'files', label: 'File Distribution', icon: Files },
   { id: 'locations', label: 'Table Management', icon: MapPin },
   { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'reports', label: 'Reports', icon: ChartNoAxesCombined },
   { id: 'logs', label: 'Activity Logs', icon: ClipboardList },
   { id: 'settings', label: 'Settings', icon: Settings },
 ]
@@ -91,19 +93,19 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
     checking: {
       label: 'Checking...',
       description: 'Checking API connection',
-      color: 'text-amber-300',
+      color: 'text-amber-400',
       dot: 'text-amber-400',
     },
     online: {
       label: 'Server Online',
       description: 'API connection established',
-      color: 'text-emerald-300',
+      color: 'text-emerald-400',
       dot: 'text-emerald-400',
     },
     offline: {
       label: 'Server Offline',
       description: 'Unable to reach API',
-      color: 'text-rose-300',
+      color: 'text-rose-400',
       dot: 'text-rose-400',
     },
   }
@@ -143,17 +145,35 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
   // ==================================================
 
   return (
-    <aside className="flex h-full min-h-0 w-full flex-col overflow-hidden border-r border-cyan-300/15 bg-gradient-to-b from-slate-950 via-blue-950 to-indigo-950 text-white">
+    <aside className="
+      flex h-full min-h-0 w-full flex-col
+      overflow-hidden
+      border-r border-slate-200/10
+      bg-gradient-to-b from-slate-950 via-blue-950 to-indigo-950
+      text-white
+    ">
 
       {/* Branding */}
 
-      <div className="relative flex shrink-0 flex-col items-center overflow-hidden border-b border-white/10 px-5 pb-5 pt-6 text-center">
+      <div className="
+        relative flex shrink-0 flex-col items-center
+        overflow-hidden border-b border-white/[0.08]
+        px-5 pb-5 pt-6 text-center
+      ">
 
         <div className="pointer-events-none absolute -left-12 top-0 h-32 w-32 rounded-full bg-cyan-500/15 blur-3xl" />
 
-        <div className="pointer-events-none absolute -right-12 bottom-0 h-32 w-32 rounded-full bg-fuchsia-500/15 blur-3xl" />
+        <div className="pointer-events-none absolute -right-12 bottom-0 h-32 w-32 rounded-full bg-blue-500/15 blur-3xl" />
 
-        <div className="relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-2xl border border-cyan-200/50 bg-white p-2 shadow-xl shadow-cyan-950/30 ring-4 ring-cyan-300/10">
+        <div className="
+          relative flex h-20 w-20 items-center justify-center
+          overflow-hidden rounded-2xl
+          border border-cyan-200/50 bg-white p-2
+          shadow-xl shadow-cyan-950/30
+          ring-4 ring-cyan-300/10
+          transition-all duration-300
+          hover:scale-[1.03]
+        ">
 
           <img
             src="/cpcm-logo.png"
@@ -185,7 +205,13 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
           Centralized PC Management System
         </p>
 
-        <div className="relative mt-3 flex items-center gap-2 rounded-full border border-cyan-300/20 bg-white/[0.06] px-3 py-1.5">
+        <div className="
+          relative mt-3 flex items-center gap-2
+          rounded-full border border-cyan-300/20
+          bg-white/[0.06] px-3 py-1.5
+          transition-colors duration-200
+          hover:bg-white/[0.10]
+        ">
 
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
 
@@ -198,11 +224,19 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
       {/* Navigation */}
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-color:#334155_transparent] [scrollbar-width:thin]">
+      <div className="
+        flex min-h-0 flex-1 flex-col
+        overflow-y-auto overscroll-contain
+        [scrollbar-color:#334155_transparent]
+        [scrollbar-width:thin]
+      ">
 
         <div className="shrink-0 px-5 pb-2 pt-5">
 
-          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-100/45">
+          <p className="
+            text-[10px] font-bold uppercase
+            tracking-[0.18em] text-cyan-100/45
+          ">
             Main Menu
           </p>
 
@@ -223,25 +257,73 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
                 type="button"
                 onClick={() => onNavigate?.(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`group relative flex min-h-[46px] w-full items-center gap-3 overflow-hidden rounded-xl px-3 py-2 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
-                  isActive
-                    ? 'border border-cyan-300/20 bg-gradient-to-r from-cyan-500/25 via-blue-500/25 to-indigo-500/25 font-semibold text-white shadow-lg shadow-blue-950/20'
-                    : 'border border-transparent font-medium text-slate-300/75 hover:border-white/10 hover:bg-white/[0.06] hover:text-white'
-                }`}
+                className={`
+                  group relative flex min-h-[46px] w-full
+                  items-center gap-3 overflow-hidden
+                  rounded-xl border px-3 py-2
+                  text-left transition-all duration-200
+                  focus-visible:outline-none
+                  focus-visible:ring-2
+                  focus-visible:ring-cyan-300
+
+                  ${
+                    isActive
+                      ? `
+                        border-cyan-300/25
+                        bg-gradient-to-r
+                        from-cyan-400/20
+                        via-blue-500/20
+                        to-indigo-500/20
+                        font-semibold text-white
+                        shadow-lg shadow-blue-950/25
+                      `
+                      : `
+                        border-transparent
+                        font-medium text-slate-300/75
+                        hover:border-white/10
+                        hover:bg-white/[0.07]
+                        hover:text-white
+                      `
+                  }
+                `}
               >
 
                 {isActive && (
-                  <span className="absolute bottom-2 left-0 top-2 w-[3px] rounded-r-full bg-gradient-to-b from-cyan-300 to-blue-400" />
+                  <span className="
+                    absolute bottom-2 left-0 top-2
+                    w-[3px] rounded-r-full
+                    bg-gradient-to-b from-cyan-300 to-blue-400
+                    shadow-[0_0_8px_rgba(34,211,238,0.35)]
+                  " />
                 )}
 
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                <span className={`
+                  flex h-8 w-8 shrink-0 items-center
+                  justify-center rounded-lg
+                  transition-all duration-200
+
+                  ${
                     isActive
-                      ? 'bg-gradient-to-br from-cyan-300/25 to-blue-400/20 text-cyan-200 ring-1 ring-cyan-200/20'
-                      : 'bg-white/[0.05] text-slate-400 group-hover:bg-blue-400/10 group-hover:text-cyan-200'
-                  }`}
-                >
-                  <Icon size={18} strokeWidth={1.9} />
+                      ? `
+                        bg-gradient-to-br
+                        from-cyan-300/25 to-blue-400/20
+                        text-cyan-200
+                        ring-1 ring-cyan-200/20
+                      `
+                      : `
+                        bg-white/[0.05]
+                        text-slate-400
+                        group-hover:bg-blue-400/10
+                        group-hover:text-cyan-200
+                      `
+                  }
+                `}>
+
+                  <Icon
+                    size={18}
+                    strokeWidth={isActive ? 2.2 : 1.9}
+                  />
+
                 </span>
 
                 <span className="min-w-0 flex-1 text-[13px] leading-5">
@@ -264,15 +346,30 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
       {/* Compact Backend Server Status */}
 
-      <div className="shrink-0 border-t border-cyan-300/15 bg-slate-950/35 px-3 py-2.5">
+      <div className="
+        shrink-0 border-t border-cyan-300/15
+        bg-slate-950/40 px-3 py-2.5
+      ">
 
-        <div className="rounded-lg border border-white/10 bg-white/[0.045] px-3 py-2.5 shadow-lg shadow-black/10">
+        <div className="
+          rounded-lg border border-white/10
+          bg-white/[0.045] px-3 py-2.5
+          shadow-lg shadow-black/10
+          transition-colors duration-200
+          hover:border-cyan-300/20
+        ">
 
           {/* Server Information */}
 
           <div className="flex items-center gap-2">
 
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-300/10 bg-gradient-to-br from-cyan-400/15 to-blue-500/15">
+            <div className="
+              flex h-8 w-8 shrink-0 items-center
+              justify-center rounded-lg
+              border border-blue-300/10
+              bg-gradient-to-br
+              from-cyan-400/15 to-blue-500/15
+            ">
 
               <Server size={15} className="text-cyan-300" />
 
@@ -306,7 +403,16 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
               aria-label="Check server again"
               onClick={handleCheckServer}
               disabled={isRefreshing}
-              className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-cyan-300/10 hover:text-cyan-200 focus:outline-none focus:ring-2 focus:ring-cyan-400 disabled:opacity-50"
+              className="
+                shrink-0 rounded-md p-1.5
+                text-slate-400
+                transition-all duration-200
+                hover:bg-cyan-300/10
+                hover:text-cyan-200
+                focus:outline-none
+                focus:ring-2 focus:ring-cyan-400
+                disabled:opacity-50
+              "
             >
 
               <RefreshCw
@@ -320,7 +426,11 @@ function Sidebar({ activePage = 'dashboard', onNavigate }) {
 
           {/* API URL */}
 
-          <div className="mt-2 flex items-center gap-1.5 rounded-md border border-white/[0.06] bg-black/20 px-2 py-1.5">
+          <div className="
+            mt-2 flex items-center gap-1.5
+            rounded-md border border-white/[0.06]
+            bg-black/20 px-2 py-1.5
+          ">
 
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
 

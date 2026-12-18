@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AlertProvider } from './context/AlertContext'
@@ -16,6 +17,7 @@ import LocationManagement from './pages/LocationManagement'
 import ActivityLogs from './pages/ActivityLogs'
 import Notifications from './pages/Notifications'
 import SettingsPage from './pages/SettingsPage'
+import Reports from './pages/Reports'
 
 // ==================================================
 // BACKEND API CONFIGURATION
@@ -84,8 +86,9 @@ const pageTitles = {
   software: 'Software Deployment',
   files: 'File Distribution',
   locations: 'Table Management',
-  logs: 'Activity Logs',
   notifications: 'Notifications',
+  reports: 'Reports',
+  logs: 'Activity Logs',
   settings: 'Settings',
 }
 
@@ -100,6 +103,7 @@ const mobileMenuItems = [
   { id: 'software', icon: '⇩', label: 'Software' },
   { id: 'files', icon: '▤', label: 'Files' },
   { id: 'locations', icon: '⌖', label: 'Tables' },
+  { id: 'reports', icon: '▥', label: 'Reports' },
   { id: 'logs', icon: '☷', label: 'Activity Logs' },
   { id: 'notifications', icon: '🔔', label: 'Notifications' },
   { id: 'settings', icon: '⚙', label: 'Settings' },
@@ -208,7 +212,6 @@ function AppContent() {
       return false
     }
 
-    // Prevent duplicate requests.
     if (refreshInProgress.current) {
       return false
     }
@@ -341,7 +344,7 @@ function AppContent() {
 
   const locationCount = new Set(
     pcs
-      .map((pc) => String(pc.location || '').trim())
+      .map((pc) => String(pc.assigned_table || '').trim())
       .filter(Boolean)
   ).size
 
@@ -420,6 +423,18 @@ function AppContent() {
           <LocationManagement
             pcs={pcs}
             loading={loading}
+            onRefresh={loadPCs}
+            authToken={authToken}
+            onLogout={handleLogout}
+          />
+        )
+
+      case 'reports':
+        return (
+          <Reports
+            pcs={pcs}
+            loading={loading}
+            refreshing={refreshing}
             onRefresh={loadPCs}
             authToken={authToken}
             onLogout={handleLogout}

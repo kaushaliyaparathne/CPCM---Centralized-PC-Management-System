@@ -116,12 +116,27 @@ const LiveClock = memo(function LiveClock() {
 function Topbar({
   title = 'Dashboard',
   onLogout,
-  onRefresh,
+  onSyncMeshCentral,
   adminName = 'Administrator',
   authToken,
   onViewNotifications,
 }) {
-  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [isSyncingMeshCentral, setIsSyncingMeshCentral] = useState(false)
+  const [meshSyncStatus, setMeshSyncStatus] = useState('idle')
+  const [lastMeshSync, setLastMeshSync] = useState(null)
+  const [meshSyncMessage, setMeshSyncMessage] = useState('')
+
+  // Automatically dismiss sync feedback after a short, readable interval.
+  useEffect(() => {
+    if (meshSyncStatus === 'idle' || meshSyncStatus === 'syncing') return undefined
+
+    const timeout = setTimeout(() => {
+      setMeshSyncStatus('idle')
+      setMeshSyncMessage('')
+    }, meshSyncStatus === 'error' ? 4500 : 2800)
+
+    return () => clearTimeout(timeout)
+  }, [meshSyncStatus, meshSyncMessage])
 
   const [showNotifications, setShowNotifications] = useState(false)
   const [notifications, setNotifications] = useState([])
@@ -361,26 +376,50 @@ function Topbar({
     }
   }
 
-  // Manual refresh
-  const handleRefresh = async () => {
-    if (isRefreshing) return
+  // Trigger the backend MeshCentral sync from the global top bar.
+  // If App.jsx provides the existing PC Management handler, reuse it;
+  // otherwise call the CPCM manual-sync API directly.
+  const handleMeshCentralSync = async () => {
+    if (isSyncingMeshCentral) return
 
-    setIsRefreshing(true)
+    setIsSyncingMeshCentral(true)
+    setMeshSyncStatus('syncing')
+    setMeshSyncMessage('Synchronizing PCs with MeshCentral...')
 
     try {
-      if (typeof onRefresh === 'function') {
-        await onRefresh()
+      let result
+
+      if (typeof onSyncMeshCentral === 'function') {
+        result = await onSyncMeshCentral()
       } else {
-        console.warn('Refresh function was not provided by App.jsx.')
-      }
-    } catch (error) {
-      console.error('Failed to refresh CPCM data:', error)
-    }
+        const response = await fetch(`${API_URL}/api/pcs/sync-meshcentral`, {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        })
 
-    try {
-      await fetchNotifications()
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          throw new Error(
+            data.message || data.error || `MeshCentral sync failed (${response.status}).`
+          )
+        }
+        result = data
+      }
+
+      // Let pages such as PC Management reload their PC data after sync.
+      window.dispatchEvent(
+        new CustomEvent('cpcm:meshcentral-synced', { detail: result || {} })
+      )
+
+      setMeshSyncStatus('success')
+      setMeshSyncMessage('MeshCentral synchronization completed successfully.')
+      setLastMeshSync(new Date())
+    } catch (error) {
+      console.error('MeshCentral synchronization failed:', error)
+      setMeshSyncStatus('error')
+      setMeshSyncMessage(error?.message || 'MeshCentral synchronization failed.')
     } finally {
-      setIsRefreshing(false)
+      setIsSyncingMeshCentral(false)
     }
   }
 
@@ -640,21 +679,81 @@ function Topbar({
           )}
         </div>
 
-        {/* Manual Refresh Button */}
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={isRefreshing}
-          aria-label="Refresh system data"
-          title="Refresh system data"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/20 bg-white/[0.07] text-cyan-100 backdrop-blur-lg transition hover:border-cyan-300/50 hover:bg-cyan-300/15 hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-400 disabled:cursor-wait disabled:opacity-70"
-        >
-          <RefreshCw
-            size={19}
-            strokeWidth={1.8}
-            className={isRefreshing ? 'animate-spin' : ''}
-          />
-        </button>
+        {/* Global MeshCentral Sync Button */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={handleMeshCentralSync}
+            disabled={isSyncingMeshCentral}
+            aria-label="Refresh MeshCentral devices"
+            title={meshSyncMessage || 'Refresh PC data from MeshCentral'}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-cyan-300/25 bg-cyan-400/10 px-3 text-sm font-semibold text-cyan-100 backdrop-blur-lg transition hover:border-cyan-300/60 hover:bg-cyan-300/20 hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-400 disabled:cursor-wait disabled:opacity-70 sm:px-3.5"
+          >
+            <RefreshCw
+              size={17}
+              strokeWidth={1.9}
+              className={isSyncingMeshCentral ? 'animate-spin' : ''}
+            />
+            <span>
+              {isSyncingMeshCentral ? 'Refreshing...' : 'Refresh'}
+            </span>
+          </button>
+
+          {meshSyncStatus !== 'idle' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`fixed right-4 top-20 z-[60] flex w-[min( calc(100vw-2rem), 360px)] items-start gap-3 rounded-2xl border px-4 py-3 text-sm shadow-2xl shadow-slate-950/15 backdrop-blur-xl transition-all duration-300 ${
+                meshSyncStatus === 'success'
+                  ? 'border-emerald-200/80 bg-white/95 text-emerald-800'
+                  : meshSyncStatus === 'error'
+                    ? 'border-rose-200/80 bg-white/95 text-rose-700'
+                    : 'border-cyan-200/80 bg-white/95 text-slate-700'
+              }`}
+            >
+              <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                meshSyncStatus === 'success'
+                  ? 'bg-emerald-100 text-emerald-600'
+                  : meshSyncStatus === 'error'
+                    ? 'bg-rose-100 text-rose-600'
+                    : 'bg-cyan-100 text-cyan-700'
+              }`}>
+                {meshSyncStatus === 'success' ? (
+                  <CheckCircle2 size={18} />
+                ) : meshSyncStatus === 'error' ? (
+                  <AlertCircle size={18} />
+                ) : (
+                  <RefreshCw size={18} className="animate-spin" />
+                )}
+              </span>
+
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold">
+                  {meshSyncStatus === 'success'
+                    ? 'Refresh completed'
+                    : meshSyncStatus === 'error'
+                      ? 'Refresh failed'
+                      : 'Refreshing MeshCentral'}
+                </p>
+                <p className="mt-0.5 text-xs leading-5 opacity-80">
+                  {meshSyncMessage}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMeshSyncStatus('idle')
+                  setMeshSyncMessage('')
+                }}
+                aria-label="Dismiss message"
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Admin Profile */}
         <div className="hidden items-center gap-3 border-l border-white/15 pl-3 sm:flex sm:pl-4">
