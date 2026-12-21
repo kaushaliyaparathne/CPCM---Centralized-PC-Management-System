@@ -16,6 +16,8 @@ import {
   WifiOff,
   MonitorCheck,
   Server,
+  X,
+  Save,
 } from 'lucide-react'
 
 import { useAlert } from '../context/AlertContext'
@@ -269,14 +271,22 @@ function LocationManagement({
   onRefresh,
   authToken = '',
 }) {
-  const { showAlert, showConfirm, showPrompt } = useAlert()
+  // NOTE: showPrompt is NOT used any more. AlertContext does not provide it,
+  // so the Rename button used to crash. Rename uses its own modal below.
+  const { showAlert, showConfirm } = useAlert()
 
   const [tables, setTables] = useState(readSavedTables)
   const [search, setSearch] = useState('')
   const [selectedTable, setSelectedTable] = useState('all')
   const [saving, setSaving] = useState(false)
 
+  // Rename modal state
+  const [renameTarget, setRenameTarget] = useState(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState('')
+
   const migratedRef = useRef(false)
+  const renameInputRef = useRef(null)
 
   // ==================================================
   // SAVE TABLE DEFINITIONS
@@ -581,6 +591,34 @@ function LocationManagement({
   }, [pcs, tables, authToken])
 
   // ==================================================
+  // RENAME MODAL: focus input + Escape to close
+  // ==================================================
+
+  useEffect(() => {
+    if (!renameTarget) return undefined
+
+    const focusTimer = window.setTimeout(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    }, 50)
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape' && !saving) {
+        setRenameTarget(null)
+        setRenameValue('')
+        setRenameError('')
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => {
+      window.clearTimeout(focusTimer)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [renameTarget, saving])
+
+  // ==================================================
   // UNASSIGNED PCs
   // ==================================================
 
@@ -859,36 +897,41 @@ function LocationManagement({
   }
 
   // ==================================================
-  // RENAME TABLE
-  // The location changes for every PC, so each PC's slot is
-  // sent again (the backend clears the slot on a location change
-  // when it is not sent).
+  // RENAME TABLE (own modal - does not need showPrompt)
   // ==================================================
 
-  const handleRenameTable = async (table) => {
-    const newName = await showPrompt({
-      title: 'Rename table',
-      message: 'Enter the new table name:',
-      defaultValue: table.name,
-      placeholder: 'Table name',
-      confirmText: 'Rename',
-      cancelText: 'Cancel',
-    })
+  // Pencil button: opens the rename modal.
+  const handleRenameTable = (table) => {
+    setRenameTarget(table)
+    setRenameValue(table.name)
+    setRenameError('')
+  }
 
-    if (newName === null || newName === undefined) return
+  const closeRenameModal = () => {
+    if (saving) return
 
-    const name = String(newName).trim()
+    setRenameTarget(null)
+    setRenameValue('')
+    setRenameError('')
+  }
+
+  // The location changes for every PC, so each PC's slot is sent again
+  // (the backend clears the slot on a location change when it is not sent).
+  const submitRename = async (event) => {
+    event?.preventDefault()
+
+    if (!renameTarget || saving) return
+
+    const table = renameTarget
+    const name = renameValue.trim()
 
     if (!name) {
-      showAlert('Table name cannot be empty.', 'warning')
+      setRenameError('Table name cannot be empty.')
       return
     }
 
     if (name.toLowerCase() === DEFAULT_LOCATION.toLowerCase()) {
-      showAlert(
-        'This name is reserved for the laboratory location.',
-        'warning',
-      )
+      setRenameError('This name is reserved for the laboratory location.')
       return
     }
 
@@ -899,11 +942,13 @@ function LocationManagement({
           item.name.trim().toLowerCase() === name.toLowerCase(),
       )
     ) {
-      showAlert('This table name already exists.', 'warning')
+      setRenameError('This table name already exists.')
       return
     }
 
-    if (name.toLowerCase() === table.name.toLowerCase()) {
+    // Nothing changed.
+    if (name === table.name) {
+      closeRenameModal()
       return
     }
 
@@ -912,6 +957,7 @@ function LocationManagement({
 
     try {
       setSaving(true)
+      setRenameError('')
 
       for (const pc of assignedPCs) {
         await updatePCLocation(pc, name, pcSlotById[String(pc.id)])
@@ -929,6 +975,9 @@ function LocationManagement({
           'PC locations were updated, but table information could not be saved.',
         )
       }
+
+      setRenameTarget(null)
+      setRenameValue('')
 
       await refreshPCData()
 
@@ -954,13 +1003,16 @@ function LocationManagement({
         }
       }
 
-      showAlert(
+      setRenameError(
         err.message ||
           'Unable to rename table. Please check PC assignments.',
-        'error',
       )
 
-      await onRefresh?.()
+      try {
+        await onRefresh?.()
+      } catch {
+        // The list refreshes again automatically.
+      }
     } finally {
       setSaving(false)
     }
@@ -1092,598 +1144,556 @@ function LocationManagement({
   // ==================================================
 
   return (
-    <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
+    <>
+      <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
 
-      {/* PAGE HEADER */}
+        {/* PAGE HEADER */}
 
-      <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Table Management
-          </h1>
+        <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              Table Management
+            </h1>
 
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Manage laboratory tables and organize connected computers.
-          </p>
-        </div>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Manage laboratory tables and organize connected computers.
+            </p>
+          </div>
 
-        <div className="flex shrink-0 flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleRefresh}
-            disabled={loading || saving}
-            className={secondaryButtonClass}
-          >
-            <RefreshCw
-              size={16}
-              className={loading || saving ? 'animate-spin' : ''}
-            />
-            Refresh
-          </button>
-
-          <button
-            type="button"
-            onClick={handleAddTable}
-            disabled={saving}
-            className={primaryButtonClass}
-          >
-            <Plus size={17} />
-            Add Table
-          </button>
-        </div>
-      </section>
-
-      {/* SUMMARY */}
-
-      <section
-        className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
-        aria-label="Table statistics"
-      >
-        <SummaryCard
-          title="Laboratories"
-          value="01"
-          icon={Building2}
-          color="blue"
-          subtitle="Active location"
-          share={100}
-        />
-
-        <SummaryCard
-          title="Total Tables"
-          value={tables.length}
-          icon={LayoutGrid}
-          color="violet"
-          subtitle={`${totalCapacity} PC slots in total`}
-          share={tables.length > 0 ? 100 : 0}
-        />
-
-        <SummaryCard
-          title="Registered PCs"
-          value={pcs.length}
-          icon={Monitor}
-          color="green"
-          subtitle={`${onlineCount} online`}
-          share={percent(onlineCount, pcs.length)}
-        />
-
-        <SummaryCard
-          title="Assigned PCs"
-          value={assignedCount}
-          icon={Users}
-          color="amber"
-          subtitle={`${unassignedPCs.length} unassigned`}
-          share={percent(assignedCount, pcs.length)}
-        />
-      </section>
-
-      {/* LABORATORY OVERVIEW */}
-
-      <section className={commonCard}>
-        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 lg:flex-row lg:items-center lg:justify-between dark:border-slate-700">
-          <div className="flex items-center gap-3">
-            <div
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={loading || saving}
+              className={secondaryButtonClass}
             >
-              <Building2 size={22} strokeWidth={1.9} />
-            </div>
+              <RefreshCw
+                size={16}
+                className={loading || saving ? 'animate-spin' : ''}
+              />
+              Refresh
+            </button>
 
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                {DEFAULT_LOCATION}
-              </h2>
-
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Laboratory floor overview · {tables.length} tables
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={handleAddTable}
+              disabled={saving}
+              className={primaryButtonClass}
+            >
+              <Plus size={17} />
+              Add Table
+            </button>
           </div>
+        </section>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <StatusLegend color="bg-emerald-500" label="Online" />
-            <StatusLegend color="bg-rose-500" label="Offline" />
-            <StatusLegend color="bg-amber-500" label="Unknown" />
-            <StatusLegend
-              color="bg-slate-300 dark:bg-slate-600"
-              label="Empty slot"
-            />
-          </div>
-        </div>
+        {/* SUMMARY */}
 
-        <div className="p-5 sm:p-6">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-bold text-slate-900 dark:text-slate-100">
-                Laboratory Floor Layout
-              </h3>
+        <section
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+          aria-label="Table statistics"
+        >
+          <SummaryCard
+            title="Laboratories"
+            value="01"
+            icon={Building2}
+            color="blue"
+            subtitle="Active location"
+            share={100}
+          />
 
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Each PC is shown in the slot saved in the database. Change a
-                slot from the Position column below.
-              </p>
-            </div>
+          <SummaryCard
+            title="Total Tables"
+            value={tables.length}
+            icon={LayoutGrid}
+            color="violet"
+            subtitle={`${totalCapacity} PC slots in total`}
+            share={tables.length > 0 ? 100 : 0}
+          />
 
-            <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
-              {assignedCount} / {pcs.length} PCs assigned
-            </span>
-          </div>
+          <SummaryCard
+            title="Registered PCs"
+            value={pcs.length}
+            icon={Monitor}
+            color="green"
+            subtitle={`${onlineCount} online`}
+            share={percent(onlineCount, pcs.length)}
+          />
 
-          {tables.length === 0 ? (
-            <EmptyState
-              icon={Layers}
-              title="No tables available"
-              text="Add a table to start organizing laboratory PCs."
-            />
-          ) : (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 dark:border-slate-700 dark:bg-slate-900/40">
+          <SummaryCard
+            title="Assigned PCs"
+            value={assignedCount}
+            icon={Users}
+            color="amber"
+            subtitle={`${unassignedPCs.length} unassigned`}
+            share={percent(assignedCount, pcs.length)}
+          />
+        </section>
 
-              <div className="mb-5 flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white py-3 dark:border-slate-700 dark:bg-slate-800">
-                <Monitor size={17} className="text-slate-400" />
+        {/* LABORATORY OVERVIEW */}
 
-                <span className="text-xs font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                  Laboratory workstation area
-                </span>
+        <section className={commonCard}>
+          <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 lg:flex-row lg:items-center lg:justify-between dark:border-slate-700">
+            <div className="flex items-center gap-3">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+              >
+                <Building2 size={22} strokeWidth={1.9} />
               </div>
 
-             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {tableDetails.map((table) => {
-                  const selected =
-                    String(selectedTable) === String(table.id)
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  {DEFAULT_LOCATION}
+                </h2>
 
-                  const full =
-                    table.assignedPCs.length >= TABLE_CAPACITY
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Laboratory floor overview · {tables.length} tables
+                </p>
+              </div>
+            </div>
 
-                  return (
-                    <article
-                      key={table.id}
-                      className={`rounded-xl border bg-white p-4 transition-colors dark:bg-slate-800 ${
-                        selected
-                          ? 'border-blue-500 ring-2 ring-blue-100 dark:ring-blue-500/20'
-                          : 'border-slate-200 hover:border-blue-300 dark:border-slate-700 dark:hover:border-blue-500/50'
-                      }`}
-                    >
-                      <div className="mb-4 flex items-start justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <StatusLegend color="bg-emerald-500" label="Online" />
+              <StatusLegend color="bg-rose-500" label="Offline" />
+              <StatusLegend color="bg-amber-500" label="Unknown" />
+              <StatusLegend
+                color="bg-slate-300 dark:bg-slate-600"
+                label="Empty slot"
+              />
+            </div>
+          </div>
+
+          <div className="p-5 sm:p-6">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-slate-100">
+                  Laboratory Floor Layout
+                </h3>
+
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Each PC is shown in the slot saved in the database. Change a
+                  slot from the Position column below.
+                </p>
+              </div>
+
+              <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+                {assignedCount} / {pcs.length} PCs assigned
+              </span>
+            </div>
+
+            {tables.length === 0 ? (
+              <EmptyState
+                icon={Layers}
+                title="No tables available"
+                text="Add a table to start organizing laboratory PCs."
+              />
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5 dark:border-slate-700 dark:bg-slate-900/40">
+
+                <div className="mb-5 flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white py-3 dark:border-slate-700 dark:bg-slate-800">
+                  <Monitor size={17} className="text-slate-400" />
+
+                  <span className="text-xs font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                    Laboratory workstation area
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {tableDetails.map((table) => {
+                    const selected =
+                      String(selectedTable) === String(table.id)
+
+                    const full =
+                      table.assignedPCs.length >= TABLE_CAPACITY
+
+                    return (
+                      <article
+                        key={table.id}
+                        className={`rounded-xl border bg-white p-4 transition-colors dark:bg-slate-800 ${
+                          selected
+                            ? 'border-blue-500 ring-2 ring-blue-100 dark:ring-blue-500/20'
+                            : 'border-slate-200 hover:border-blue-300 dark:border-slate-700 dark:hover:border-blue-500/50'
+                        }`}
+                      >
+                        <div className="mb-4 flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectTable(table.id)}
+                            className="flex min-w-0 items-center gap-3 text-left"
+                          >
+                            <span
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                                selected
+                                  ? 'bg-blue-600 text-white'
+                                  : brandIconBox
+                              }`}
+                            >
+                              <LayoutGrid size={18} strokeWidth={1.8} />
+                            </span>
+
+                            <span className="min-w-0">
+                              <span className="block truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                                {table.name}
+                              </span>
+
+                              <span className="block text-xs text-slate-500 dark:text-slate-400">
+                                {table.assignedPCs.length} / {TABLE_CAPACITY} PCs
+                              </span>
+                            </span>
+                          </button>
+
+                          <div className="flex shrink-0 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleRenameTable(table)}
+                              disabled={saving}
+                              title="Rename"
+                              aria-label={`Rename ${table.name}`}
+                              className="rounded-md p-1.5 text-slate-400 transition hover:bg-blue-50 hover:text-blue-600 disabled:opacity-50 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
+                            >
+                              <Pencil size={14} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTable(table)}
+                              disabled={saving}
+                              title="Delete"
+                              aria-label={`Delete ${table.name}`}
+                              className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+
                         <button
                           type="button"
                           onClick={() => handleSelectTable(table.id)}
-                          className="flex min-w-0 items-center gap-3 text-left"
+                          className="w-full"
+                          title={`View ${table.name} PCs`}
                         >
-                          <span
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                              selected
-                                ? 'bg-blue-600 text-white'
-                                : brandIconBox
-                            }`}
-                          >
-                            <LayoutGrid size={18} strokeWidth={1.8} />
-                          </span>
+                          <div className="grid grid-cols-3 gap-2">
+                            {table.slots.map((pc, index) => {
+                              const status = pc
+                                ? normalizePCStatus(pc.status)
+                                : null
 
-                          <span className="min-w-0">
-                            <span className="block truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                              {table.name}
-                            </span>
+                              const slotStyle = !pc
+                                ? 'border-dashed border-slate-200 bg-slate-50 text-slate-300 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-600'
+                                : status === 'online'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
+                                  : status === 'offline'
+                                    ? 'border-rose-200 bg-rose-50 text-rose-500 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
+                                    : 'border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400'
 
-                            <span className="block text-xs text-slate-500 dark:text-slate-400">
-                              {table.assignedPCs.length} / {TABLE_CAPACITY} PCs
-                            </span>
-                          </span>
+                              return (
+                                <div
+                                  key={index}
+                                  className={`flex min-w-0 flex-col items-center justify-center rounded-lg border px-1 py-3 ${slotStyle}`}
+                                  title={
+                                    pc
+                                      ? `Slot ${index + 1}: ${getPCLabel(pc)} - ${status}`
+                                      : `Slot ${index + 1}: Empty`
+                                  }
+                                >
+                                  {pc ? (
+                                    <>
+                                      {isMainPC(pc) ? (
+                                        <Server size={20} />
+                                      ) : (
+                                        <MonitorCheck size={20} />
+                                      )}
+
+                                      <span className="mt-1 text-[10px] font-bold">
+                                        Slot {index + 1}
+                                      </span>
+
+                                      <span className="w-full truncate text-center text-[9px] font-medium opacity-80">
+                                        {getPCLabel(pc)}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus size={18} />
+
+                                      <span className="mt-1 text-[10px]">
+                                        Slot {index + 1}
+                                      </span>
+
+                                      <span className="text-[9px]">Empty</span>
+                                    </>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
                         </button>
 
-                        <div className="flex shrink-0 gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleRenameTable(table)}
-                            disabled={saving}
-                            title="Rename"
-                            aria-label={`Rename ${table.name}`}
-                            className="rounded-md p-1.5 text-slate-400 transition hover:bg-blue-50 hover:text-blue-600 disabled:opacity-50 dark:hover:bg-blue-500/10 dark:hover:text-blue-300"
-                          >
-                            <Pencil size={14} />
-                          </button>
+                        <div className="mt-4">
+                          <div className="mb-1.5 flex justify-between text-xs">
+                            <span className="font-medium text-slate-500 dark:text-slate-400">
+                              Table capacity
+                            </span>
 
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTable(table)}
-                            disabled={saving}
-                            title="Delete"
-                            aria-label={`Delete ${table.name}`}
-                            className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
+                            <span
+                              className={`font-semibold ${
+                                full
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {table.assignedPCs.length}/{TABLE_CAPACITY}
+                            </span>
+                          </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTable(table.id)}
-                        className="w-full"
-                        title={`View ${table.name} PCs`}
-                      >
-                        <div className="grid grid-cols-3 gap-2">
-                          {table.slots.map((pc, index) => {
-                            const status = pc
-                              ? normalizePCStatus(pc.status)
-                              : null
-
-                            const slotStyle = !pc
-                              ? 'border-dashed border-slate-200 bg-slate-50 text-slate-300 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-600'
-                              : status === 'online'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
-                                : status === 'offline'
-                                  ? 'border-rose-200 bg-rose-50 text-rose-500 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
-                                  : 'border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400'
-
-                            return (
-                              <div
-                                key={index}
-                                className={`flex min-w-0 flex-col items-center justify-center rounded-lg border px-1 py-3 ${slotStyle}`}
-                                title={
-                                  pc
-                                    ? `Slot ${index + 1}: ${getPCLabel(pc)} - ${status}`
-                                    : `Slot ${index + 1}: Empty`
-                                }
-                              >
-                                {pc ? (
-                                  <>
-                                    {isMainPC(pc) ? (
-                                      <Server size={20} />
-                                    ) : (
-                                      <MonitorCheck size={20} />
-                                    )}
-
-                                    <span className="mt-1 text-[10px] font-bold">
-                                      Slot {index + 1}
-                                    </span>
-
-                                    <span className="w-full truncate text-center text-[9px] font-medium opacity-80">
-                                      {getPCLabel(pc)}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus size={18} />
-
-                                    <span className="mt-1 text-[10px]">
-                                      Slot {index + 1}
-                                    </span>
-
-                                    <span className="text-[9px]">Empty</span>
-                                  </>
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </button>
-
-                      <div className="mt-4">
-                        <div className="mb-1.5 flex justify-between text-xs">
-                          <span className="font-medium text-slate-500 dark:text-slate-400">
-                            Table capacity
-                          </span>
-
-                          <span
-                            className={`font-semibold ${
-                              full
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {table.assignedPCs.length}/{TABLE_CAPACITY}
-                          </span>
-                        </div>
-
-                        <div
-                          className="h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700"
-                          role="progressbar"
-                          aria-valuenow={table.assignedPCs.length}
-                          aria-valuemin={0}
-                          aria-valuemax={TABLE_CAPACITY}
-                          aria-label={`${table.name} capacity`}
-                        >
                           <div
-                            className={`h-full rounded-full transition-all duration-500 ${
-                              full ? 'bg-amber-500' : 'bg-blue-500'
-                            }`}
-                            style={{
-                              width: `${Math.min(
-                                100,
-                                (table.assignedPCs.length / TABLE_CAPACITY) *
+                            className="h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700"
+                            role="progressbar"
+                            aria-valuenow={table.assignedPCs.length}
+                            aria-valuemin={0}
+                            aria-valuemax={TABLE_CAPACITY}
+                            aria-label={`${table.name} capacity`}
+                          >
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                full ? 'bg-amber-500' : 'bg-blue-500'
+                              }`}
+                              style={{
+                                width: `${Math.min(
                                   100,
-                              )}%`,
-                            }}
-                          />
+                                  (table.assignedPCs.length / TABLE_CAPACITY) *
+                                    100,
+                                )}%`,
+                              }}
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-700">
-                        <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                          <Wifi size={12} />
-                          {table.onlineCount} Online
-                        </span>
-
-                        <span className="flex items-center gap-1 text-xs font-medium text-rose-500 dark:text-rose-400">
-                          <WifiOff size={12} />
-                          {table.offlineCount} Offline
-                        </span>
-
-                        {table.unknownCount > 0 && (
-                          <span className="flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400">
-                            <Monitor size={12} />
-                            {table.unknownCount} Unknown
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-700">
+                          <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            <Wifi size={12} />
+                            {table.onlineCount} Online
                           </span>
-                        )}
-                      </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTable(table.id)}
-                        className={`mt-3 w-full rounded-lg py-2 text-xs font-semibold transition ${
-                          selected
-                            ? 'bg-blue-600 text-white'
-                            : 'border border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-blue-500/10 dark:hover:text-blue-300'
-                        }`}
-                      >
-                        {selected ? 'Selected Table' : 'Manage Table'}
-                      </button>
-                    </article>
-                  )
-                })}
-              </div>
+                          <span className="flex items-center gap-1 text-xs font-medium text-rose-500 dark:text-rose-400">
+                            <WifiOff size={12} />
+                            {table.offlineCount} Offline
+                          </span>
 
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-700">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Server size={15} />
-                  <span>Centralized PC Management</span>
+                          {table.unknownCount > 0 && (
+                            <span className="flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400">
+                              <Monitor size={12} />
+                              {table.unknownCount} Unknown
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTable(table.id)}
+                          className={`mt-3 w-full rounded-lg py-2 text-xs font-semibold transition ${
+                            selected
+                              ? 'bg-blue-600 text-white'
+                              : 'border border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-blue-500/10 dark:hover:text-blue-300'
+                          }`}
+                        >
+                          {selected ? 'Selected Table' : 'Manage Table'}
+                        </button>
+                      </article>
+                    )
+                  })}
                 </div>
 
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Total capacity: {totalCapacity} PCs
-                </span>
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <Server size={15} />
+                    <span>Centralized PC Management</span>
+                  </div>
+
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Total capacity: {totalCapacity} PCs
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* PC ASSIGNMENTS */}
+
+        <section
+          id="pc-assignment-list"
+          className={`scroll-mt-4 ${commonCard}`}
+        >
+          <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 lg:flex-row lg:items-center lg:justify-between dark:border-slate-700">
+            <div className="flex items-center gap-3">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+              >
+                <MapPin size={22} strokeWidth={1.9} />
+              </div>
+
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  PC Table Assignments
+                </h2>
+
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  Assign computers to tables and choose the slot each one
+                  sits in.
+                </p>
               </div>
             </div>
-          )}
-        </div>
-      </section>
 
-      {/* PC ASSIGNMENTS */}
+            <div className="relative w-full lg:w-64">
+              <Search
+                size={17}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
 
-      <section
-        id="pc-assignment-list"
-        className={`scroll-mt-4 ${commonCard}`}
-      >
-        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 lg:flex-row lg:items-center lg:justify-between dark:border-slate-700">
-          <div className="flex items-center gap-3">
-            <div
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
-            >
-              <MapPin size={22} strokeWidth={1.9} />
-            </div>
-
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                PC Table Assignments
-              </h2>
-
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Assign computers to tables and choose the slot each one
-                sits in.
-              </p>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search PC name or IP..."
+                aria-label="Search PCs"
+                className={`${inputClass} pl-10`}
+              />
             </div>
           </div>
 
-          <div className="relative w-full lg:w-64">
-            <Search
-              size={17}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-            />
+          {/* FILTERS */}
 
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search PC name or IP..."
-              aria-label="Search PCs"
-              className={`${inputClass} pl-10`}
-            />
-          </div>
-        </div>
-
-        {/* FILTERS */}
-
-        <div className="flex flex-wrap gap-2 border-b border-slate-100 px-5 py-4 sm:px-6 dark:border-slate-700">
-          <FilterButton
-            active={selectedTable === 'all'}
-            onClick={() => setSelectedTable('all')}
-          >
-            All PCs ({pcs.length})
-          </FilterButton>
-
-          {tableDetails.map((table) => (
+          <div className="flex flex-wrap gap-2 border-b border-slate-100 px-5 py-4 sm:px-6 dark:border-slate-700">
             <FilterButton
-              key={table.id}
-              active={String(selectedTable) === String(table.id)}
-              onClick={() => setSelectedTable(table.id)}
+              active={selectedTable === 'all'}
+              onClick={() => setSelectedTable('all')}
             >
-              {table.name} ({table.assignedPCs.length})
+              All PCs ({pcs.length})
             </FilterButton>
-          ))}
 
-          <button
-            type="button"
-            onClick={() => setSelectedTable('unassigned')}
-            aria-pressed={selectedTable === 'unassigned'}
-            className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
-              selectedTable === 'unassigned'
-                ? 'bg-amber-500 text-white'
-                : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
-            }`}
-          >
-            Unassigned ({unassignedPCs.length})
-          </button>
-        </div>
+            {tableDetails.map((table) => (
+              <FilterButton
+                key={table.id}
+                active={String(selectedTable) === String(table.id)}
+                onClick={() => setSelectedTable(table.id)}
+              >
+                {table.name} ({table.assignedPCs.length})
+              </FilterButton>
+            ))}
 
-        {/* PC TABLE */}
+            <button
+              type="button"
+              onClick={() => setSelectedTable('unassigned')}
+              aria-pressed={selectedTable === 'unassigned'}
+              className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                selectedTable === 'unassigned'
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+              }`}
+            >
+              Unassigned ({unassignedPCs.length})
+            </button>
+          </div>
 
-        <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[820px] border-collapse text-left text-sm">
-            <thead className={theadClass}>
-              <tr>
-                <th scope="col" className={thClass}>Computer</th>
-                <th scope="col" className={thClass}>IP Address</th>
-                <th scope="col" className={thClass}>Status</th>
-                <th scope="col" className={thClass}>Assigned Table</th>
-                <th scope="col" className={thClass}>Position (Slot)</th>
-              </tr>
-            </thead>
+          {/* PC TABLE */}
 
-            <tbody className={tbodyClass}>
-              {filteredPCs.map((pc) => {
-                const status = normalizePCStatus(pc.status)
-                const assignedTable = getTableForPC(pc)
-                const main = isMainPC(pc)
-                const label = getPCLabel(pc)
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[820px] border-collapse text-left text-sm">
+              <thead className={theadClass}>
+                <tr>
+                  <th scope="col" className={thClass}>Computer</th>
+                  <th scope="col" className={thClass}>IP Address</th>
+                  <th scope="col" className={thClass}>Status</th>
+                  <th scope="col" className={thClass}>Assigned Table</th>
+                  <th scope="col" className={thClass}>Position (Slot)</th>
+                </tr>
+              </thead>
 
-                const tableDetail = assignedTable
-                  ? tableDetails.find(
-                      (item) =>
-                        String(item.id) === String(assignedTable.id),
-                    )
-                  : null
+              <tbody className={tbodyClass}>
+                {filteredPCs.map((pc) => {
+                  const status = normalizePCStatus(pc.status)
+                  const assignedTable = getTableForPC(pc)
+                  const main = isMainPC(pc)
+                  const label = getPCLabel(pc)
 
-                const currentSlot = pcSlotById[String(pc.id)] || ''
+                  const tableDetail = assignedTable
+                    ? tableDetails.find(
+                        (item) =>
+                          String(item.id) === String(assignedTable.id),
+                      )
+                    : null
 
-                return (
-                  <tr
-                    key={pc.id}
-                    className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
-                  >
-                    <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${pcIconStyles[status]}`}
-                        >
-                          {main ? (
-                            <Server size={18} strokeWidth={1.8} />
-                          ) : (
-                            <Monitor size={18} strokeWidth={1.8} />
-                          )}
-                        </span>
+                  const currentSlot = pcSlotById[String(pc.id)] || ''
 
-                        <div>
-                          <p>{label}</p>
+                  return (
+                    <tr
+                      key={pc.id}
+                      className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
+                    >
+                      <td className="px-5 py-4 font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${pcIconStyles[status]}`}
+                          >
+                            {main ? (
+                              <Server size={18} strokeWidth={1.8} />
+                            ) : (
+                              <Monitor size={18} strokeWidth={1.8} />
+                            )}
+                          </span>
 
-                          <p className="mt-0.5 text-xs font-normal text-slate-400 dark:text-slate-500">
-                            ID: {pc.id}
-                            {main && pc.pc_name ? ` · ${pc.pc_name}` : ''}
-                          </p>
+                          <div>
+                            <p>{label}</p>
+
+                            <p className="mt-0.5 text-xs font-normal text-slate-400 dark:text-slate-500">
+                              ID: {pc.id}
+                              {main && pc.pc_name ? ` · ${pc.pc_name}` : ''}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
-                      {pc.ip_address || 'Not available'}
-                    </td>
+                      <td className="px-5 py-4 text-slate-500 dark:text-slate-400">
+                        {pc.ip_address || 'Not available'}
+                      </td>
 
-                    <td className="px-5 py-4">
-                      <StatusBadge status={status} />
-                    </td>
+                      <td className="px-5 py-4">
+                        <StatusBadge status={status} />
+                      </td>
 
-                    <td className="px-5 py-4">
-                      <div className="relative max-w-52">
-                        <select
-                          value={assignedTable?.id || ''}
-                          disabled={saving}
-                          onChange={(e) =>
-                            handleAssignment(pc.id, e.target.value)
-                          }
-                          aria-label={`Assign ${label} to a table`}
-                          className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
-                        >
-                          <option value="">Unassigned</option>
-
-                          {tables.map((table) => {
-                            const count = getPCsForTable(table).length
-
-                            const isFull =
-                              count >= TABLE_CAPACITY &&
-                              String(assignedTable?.id || '') !==
-                                String(table.id)
-
-                            return (
-                              <option
-                                key={table.id}
-                                value={table.id}
-                                disabled={isFull}
-                              >
-                                {table.name}
-                                {isFull ? ' (Full)' : ''}
-                              </option>
-                            )
-                          })}
-                        </select>
-
-                        <ChevronDown
-                          size={15}
-                          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
-                        />
-                      </div>
-                    </td>
-
-                    <td className="px-5 py-4">
-                      {assignedTable && tableDetail ? (
-                        <div className="relative max-w-56">
+                      <td className="px-5 py-4">
+                        <div className="relative max-w-52">
                           <select
-                            value={currentSlot}
+                            value={assignedTable?.id || ''}
                             disabled={saving}
                             onChange={(e) =>
-                              handleSlotChange(pc, e.target.value)
+                              handleAssignment(pc.id, e.target.value)
                             }
-                            aria-label={`Choose the slot of ${label} in ${assignedTable.name}`}
+                            aria-label={`Assign ${label} to a table`}
                             className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
                           >
-                            {Array.from(
-                              { length: TABLE_CAPACITY },
-                              (_, index) => {
-                                const slotNumber = index + 1
-                                const occupant = tableDetail.slots[index]
+                            <option value="">Unassigned</option>
 
-                                const takenByOther =
-                                  occupant &&
-                                  String(occupant.id) !== String(pc.id)
+                            {tables.map((table) => {
+                              const count = getPCsForTable(table).length
 
-                                return (
-                                  <option
-                                    key={slotNumber}
-                                    value={slotNumber}
-                                  >
-                                    {takenByOther
-                                      ? `Slot ${slotNumber} - swap with ${getPCLabel(occupant)}`
-                                      : `Slot ${slotNumber}`}
-                                  </option>
-                                )
-                              },
-                            )}
+                              const isFull =
+                                count >= TABLE_CAPACITY &&
+                                String(assignedTable?.id || '') !==
+                                  String(table.id)
+
+                              return (
+                                <option
+                                  key={table.id}
+                                  value={table.id}
+                                  disabled={isFull}
+                                >
+                                  {table.name}
+                                  {isFull ? ' (Full)' : ''}
+                                </option>
+                              )
+                            })}
                           </select>
 
                           <ChevronDown
@@ -1691,46 +1701,208 @@ function LocationManagement({
                             className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
                           />
                         </div>
-                      ) : (
-                        <span className="text-xs text-slate-400 dark:text-slate-500">
-                          Assign a table first
-                        </span>
-                      )}
+                      </td>
+
+                      <td className="px-5 py-4">
+                        {assignedTable && tableDetail ? (
+                          <div className="relative max-w-56">
+                            <select
+                              value={currentSlot}
+                              disabled={saving}
+                              onChange={(e) =>
+                                handleSlotChange(pc, e.target.value)
+                              }
+                              aria-label={`Choose the slot of ${label} in ${assignedTable.name}`}
+                              className={`${inputClass} appearance-none py-2 pr-9 text-xs font-medium`}
+                            >
+                              {Array.from(
+                                { length: TABLE_CAPACITY },
+                                (_, index) => {
+                                  const slotNumber = index + 1
+                                  const occupant = tableDetail.slots[index]
+
+                                  const takenByOther =
+                                    occupant &&
+                                    String(occupant.id) !== String(pc.id)
+
+                                  return (
+                                    <option
+                                      key={slotNumber}
+                                      value={slotNumber}
+                                    >
+                                      {takenByOther
+                                        ? `Slot ${slotNumber} - swap with ${getPCLabel(occupant)}`
+                                        : `Slot ${slotNumber}`}
+                                    </option>
+                                  )
+                                },
+                              )}
+                            </select>
+
+                            <ChevronDown
+                              size={15}
+                              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                            />
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400 dark:text-slate-500">
+                            Assign a table first
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+
+                {filteredPCs.length === 0 && (
+                  <tr>
+                    <td colSpan={5}>
+                      <EmptyState
+                        icon={Monitor}
+                        title={
+                          pcs.length === 0
+                            ? 'No PCs registered yet'
+                            : 'No matching PCs found'
+                        }
+                        text="Register PCs through PC Management or MeshCentral synchronization."
+                      />
                     </td>
                   </tr>
-                )
-              })}
+                )}
+              </tbody>
+            </table>
+          </div>
 
-              {filteredPCs.length === 0 && (
-                <tr>
-                  <td colSpan={5}>
-                    <EmptyState
-                      icon={Monitor}
-                      title={
-                        pcs.length === 0
-                          ? 'No PCs registered yet'
-                          : 'No matching PCs found'
-                      }
-                      text="Register PCs through PC Management or MeshCentral synchronization."
-                    />
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+          <div className="flex flex-col gap-2 border-t border-slate-100 px-5 py-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700">
+            <p className="text-slate-500 dark:text-slate-400">
+              Showing {filteredPCs.length} of {pcs.length} PCs
+            </p>
+
+            <p className="font-semibold text-slate-700 dark:text-slate-300">
+              {unassignedPCs.length} computers need assignment
+            </p>
+          </div>
+        </section>
+      </main>
+
+      {/* RENAME TABLE MODAL */}
+
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeRenameModal()
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-table-title"
+            className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-slate-800"
+          >
+            <form onSubmit={submitRename}>
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-700">
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${brandIconBox}`}
+                  >
+                    <Pencil size={19} />
+                  </span>
+
+                  <div>
+                    <h2
+                      id="rename-table-title"
+                      className="text-base font-bold text-slate-900 dark:text-slate-100"
+                    >
+                      Rename table
+                    </h2>
+
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      Current name: {renameTarget.name}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={closeRenameModal}
+                  disabled={saving}
+                  aria-label="Close rename dialog"
+                  className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-3 px-5 py-5">
+                <label
+                  htmlFor="rename-table-input"
+                  className="block text-sm font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  New table name
+                </label>
+
+                <input
+                  id="rename-table-input"
+                  ref={renameInputRef}
+                  type="text"
+                  value={renameValue}
+                  onChange={(event) => {
+                    setRenameValue(event.target.value)
+                    if (renameError) setRenameError('')
+                  }}
+                  disabled={saving}
+                  placeholder="Table name"
+                  maxLength={40}
+                  autoComplete="off"
+                  className={inputClass}
+                />
+
+                {renameError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                  >
+                    {renameError}
+                  </p>
+                )}
+
+                {getPCsForTable(renameTarget).length > 0 && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {getPCsForTable(renameTarget).length} assigned PC(s) will
+                    be moved to the new table name.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col-reverse gap-2 border-t border-slate-100 bg-slate-50 px-5 py-4 sm:flex-row sm:justify-end dark:border-slate-700 dark:bg-slate-900/40">
+                <button
+                  type="button"
+                  onClick={closeRenameModal}
+                  disabled={saving}
+                  className={secondaryButtonClass}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={saving || !renameValue.trim()}
+                  className={primaryButtonClass}
+                >
+                  {saving ? (
+                    <RefreshCw size={16} className="animate-spin" />
+                  ) : (
+                    <Save size={16} />
+                  )}
+                  {saving ? 'Renaming...' : 'Rename'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-
-        <div className="flex flex-col gap-2 border-t border-slate-100 px-5 py-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700">
-          <p className="text-slate-500 dark:text-slate-400">
-            Showing {filteredPCs.length} of {pcs.length} PCs
-          </p>
-
-          <p className="font-semibold text-slate-700 dark:text-slate-300">
-            {unassignedPCs.length} computers need assignment
-          </p>
-        </div>
-      </section>
-    </main>
+      )}
+    </>
   )
 }
 

@@ -1,5 +1,4 @@
-
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -27,15 +26,21 @@ import {
   Inbox,
   File,
   HardDrive,
+  CircleHelp,
+  LayoutGrid,
 } from 'lucide-react'
+
+// ==================================================
+// CONFIGURATION
+// ==================================================
 
 const API_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:5000'
 ).replace(/\/+$/, '')
 
 const RECEIVED_HISTORY_KEY = 'cpcm-received-file-history'
-
-const today = () => new Date().toISOString().slice(0, 10)
+const SEARCH_DEBOUNCE_MS = 350
+const NOT_ASSIGNED = 'Not assigned'
 
 const EMPTY_PC_SUMMARY = {
   total: 0,
@@ -51,6 +56,61 @@ const EMPTY_SOFTWARE_SUMMARY = {
   pending: 0,
   other: 0,
 }
+
+const PC_STATUS_TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'online', label: 'Online' },
+  { value: 'offline', label: 'Offline' },
+  { value: 'unknown', label: 'Unknown' },
+]
+
+const DATE_KEYS = [
+  'last_seen',
+  'requested_at',
+  'started_at',
+  'completed_at',
+  'created_at',
+  'received_at',
+]
+
+const SIZE_KEYS = ['file_size', 'size']
+const ID_KEYS = ['pc_id', 'display_id', 'target_id', 'id']
+
+// ==================================================
+// COMMON STYLES (same as PC Management)
+// ==================================================
+
+const cardClass =
+  'rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800'
+
+const inputClass =
+  'w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:focus:ring-blue-500/20'
+
+const primaryButton =
+  'inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50'
+
+const secondaryButton =
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+
+const excelButton =
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+
+const cellClass = 'px-3 py-2.5 align-middle'
+
+// ==================================================
+// HELPERS
+// ==================================================
+
+// Local date (yyyy-mm-dd). toISOString() uses UTC and can shift the day.
+const toDateKey = (date) => {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+
+  return `${year}-${month}-${day}`
+}
+
+const today = () => toDateKey(new Date())
 
 const formatDate = (value) => {
   if (!value) return 'N/A'
@@ -75,11 +135,31 @@ const formatFileSize = (bytes) => {
     units.length - 1
   )
 
-  return `${(size / (1024 ** index)).toFixed(index === 0 ? 0 : 2)} ${units[index]}`
+  return `${(size / 1024 ** index).toFixed(index === 0 ? 0 : 2)} ${units[index]}`
 }
 
 const normalizeStatus = (status) =>
   String(status || 'unknown').toLowerCase().trim()
+
+const capitalize = (value) =>
+  value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ')
+
+function isValidSlot(value) {
+  const slot = Number(value)
+
+  return (
+    value !== null &&
+    value !== undefined &&
+    value !== '' &&
+    Number.isInteger(slot) &&
+    slot >= 1
+  )
+}
+
+const formatSlot = (value) =>
+  isValidSlot(value)
+    ? `Slot ${String(Number(value)).padStart(2, '0')}`
+    : NOT_ASSIGNED
 
 const getFileSummary = (data) => {
   const result = {
@@ -93,7 +173,9 @@ const getFileSummary = (data) => {
   data.forEach((item) => {
     const status = normalizeStatus(item.status)
 
-    if (['success', 'completed', 'received', 'sent'].includes(status)) {
+    if (
+      ['success', 'completed', 'installed', 'received', 'sent'].includes(status)
+    ) {
       result.success += 1
     } else if (['failed', 'error'].includes(status)) {
       result.failed += 1
@@ -106,6 +188,169 @@ const getFileSummary = (data) => {
 
   return result
 }
+
+// ==================================================
+// SMALL COMPONENTS
+// ==================================================
+
+function getPCStatus(value) {
+  const status = normalizeStatus(value)
+
+  if (status === 'online') {
+    return {
+      label: 'Online',
+      badge:
+        'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400',
+      dot: 'bg-emerald-500',
+    }
+  }
+
+  if (status === 'offline') {
+    return {
+      label: 'Offline',
+      badge:
+        'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400',
+      dot: 'bg-rose-500',
+    }
+  }
+
+  return {
+    label: 'Unknown',
+    badge:
+      'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400',
+    dot: 'bg-amber-500',
+  }
+}
+
+// PC status badge (same look as PC Management).
+function PCStatusBadge({ status }) {
+  const item = getPCStatus(status)
+
+  return (
+    <span
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${item.badge}`}
+    >
+      <span className={`h-2 w-2 rounded-full ${item.dot}`} />
+      {item.label}
+    </span>
+  )
+}
+
+// Software / file operation status badge.
+function OperationStatusBadge({ status }) {
+  const value = normalizeStatus(status)
+
+  let style =
+    'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400'
+  let Icon = Clock3
+
+  if (['success', 'completed', 'installed', 'received', 'sent'].includes(value)) {
+    style =
+      'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-400'
+    Icon = CheckCircle2
+  } else if (['failed', 'error'].includes(value)) {
+    style =
+      'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
+    Icon = XCircle
+  } else if (['installing', 'running', 'processing', 'in_progress'].includes(value)) {
+    style =
+      'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-400'
+    Icon = RefreshCw
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold ${style}`}
+    >
+      <Icon size={12} />
+      {capitalize(value)}
+    </span>
+  )
+}
+
+function SlotBadge({ label }) {
+  const assigned = label !== NOT_ASSIGNED
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-semibold ${
+        assigned
+          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300'
+          : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-600 dark:bg-slate-700/40 dark:text-slate-400'
+      }`}
+    >
+      <LayoutGrid size={13} className="shrink-0" />
+      {label}
+    </span>
+  )
+}
+
+// Same colored card as PC Management.
+function SummaryCard({ title, count, description, icon: Icon, color }) {
+  const styles = {
+    blue: 'border-blue-200 bg-blue-50 text-blue-600 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-400',
+    green:
+      'border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-400',
+    red: 'border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-400',
+    amber:
+      'border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-400',
+  }
+
+  return (
+    <article className={`rounded-xl border p-5 ${styles[color] || styles.blue}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-medium">{title}</p>
+          <p className="mt-2 text-3xl font-bold text-slate-900 dark:text-slate-100">
+            {count ?? 0}
+          </p>
+        </div>
+
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white dark:bg-slate-800">
+          <Icon size={22} />
+        </span>
+      </div>
+
+      <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+        {description}
+      </p>
+    </article>
+  )
+}
+
+// All / Online / Offline / Unknown buttons with counts.
+function StatusFilter({ value, onChange, counts }) {
+  return (
+    <div
+      role="group"
+      aria-label="Filter PCs by status"
+      className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-700/60"
+    >
+      {PC_STATUS_TABS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          aria-pressed={value === option.value}
+          className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            value === option.value
+              ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300'
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          {option.label}
+          <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+            {counts[option.value] ?? 0}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// ==================================================
+// MAIN REPORTS COMPONENT
+// ==================================================
 
 function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   const [activeReport, setActiveReport] = useState('pcs')
@@ -120,7 +365,11 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     EMPTY_SOFTWARE_SUMMARY
   )
 
+  // Remembers every table seen so the Table filter never shrinks.
+  const [knownTables, setKnownTables] = useState([])
+
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [tableFilter, setTableFilter] = useState('all')
   const [fromDate, setFromDate] = useState('')
@@ -130,14 +379,33 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   const [exportLoading, setExportLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // Only the newest request is allowed to update the screen.
+  const requestRef = useRef(0)
+
+  // ==========================================
+  // SEARCH DEBOUNCE
+  // ==========================================
+
+  useEffect(() => {
+    const timerId = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      SEARCH_DEBOUNCE_MS
+    )
+
+    return () => window.clearTimeout(timerId)
+  }, [search])
+
   // ==========================================
   // AUTH HEADERS
   // ==========================================
 
-  const getHeaders = useCallback(() => ({
-    Accept: 'application/json',
-    Authorization: `Bearer ${authToken}`,
-  }), [authToken])
+  const getHeaders = useCallback(
+    () => ({
+      Accept: 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    }),
+    [authToken]
+  )
 
   // ==========================================
   // LOAD PC MANAGEMENT REPORT
@@ -149,13 +417,15 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       return
     }
 
+    const requestId = ++requestRef.current
+
     setReportLoading(true)
     setError('')
 
     try {
       const params = new URLSearchParams()
 
-      if (search.trim()) params.set('search', search.trim())
+      if (debouncedSearch) params.set('search', debouncedSearch)
       if (statusFilter !== 'all') params.set('status', statusFilter)
       if (tableFilter !== 'all') params.set('table', tableFilter)
 
@@ -167,19 +437,15 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
           cache: 'no-store',
         }),
 
-        fetch(
-          `${API_URL}/api/reports/pcs${query ? `?${query}` : ''}`,
-          {
-            headers: getHeaders(),
-            cache: 'no-store',
-          }
-        ),
+        fetch(`${API_URL}/api/reports/pcs${query ? `?${query}` : ''}`, {
+          headers: getHeaders(),
+          cache: 'no-store',
+        }),
       ])
 
-      if (
-        summaryResponse.status === 401 ||
-        pcsResponse.status === 401
-      ) {
+      if (requestId !== requestRef.current) return
+
+      if (summaryResponse.status === 401 || pcsResponse.status === 401) {
         onLogout?.()
         throw new Error('Session expired. Please login again.')
       }
@@ -191,33 +457,37 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       const summaryResult = await summaryResponse.json()
       const pcsResult = await pcsResponse.json()
 
+      if (requestId !== requestRef.current) return
+
       if (!summaryResult.success || !pcsResult.success) {
         throw new Error(
           pcsResult.message ||
-          summaryResult.message ||
-          'PC report request failed.'
+            summaryResult.message ||
+            'PC report request failed.'
         )
       }
 
-      setSummary(summaryResult.data || EMPTY_PC_SUMMARY)
+      const rows = Array.isArray(pcsResult.data) ? pcsResult.data : []
 
-      setReportData(
-        Array.isArray(pcsResult.data) ? pcsResult.data : []
-      )
+      setSummary(summaryResult.data || EMPTY_PC_SUMMARY)
+      setReportData(rows)
+
+      const tables = rows.map((pc) => pc.assigned_table).filter(Boolean)
+
+      if (tables.length) {
+        setKnownTables((current) =>
+          [...new Set([...current, ...tables])].sort()
+        )
+      }
     } catch (err) {
+      if (requestId !== requestRef.current) return
+
       console.error('CPCM PC Report Error:', err)
       setError(err.message || 'Unable to load PC report.')
     } finally {
-      setReportLoading(false)
+      if (requestId === requestRef.current) setReportLoading(false)
     }
-  }, [
-    authToken,
-    getHeaders,
-    search,
-    statusFilter,
-    tableFilter,
-    onLogout,
-  ])
+  }, [authToken, getHeaders, debouncedSearch, statusFilter, tableFilter, onLogout])
 
   // ==========================================
   // LOAD SOFTWARE DEPLOYMENT REPORT
@@ -229,13 +499,15 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       return
     }
 
+    const requestId = ++requestRef.current
+
     setReportLoading(true)
     setError('')
 
     try {
       const params = new URLSearchParams()
 
-      if (search.trim()) params.set('search', search.trim())
+      if (debouncedSearch) params.set('search', debouncedSearch)
       if (statusFilter !== 'all') params.set('status', statusFilter)
       if (fromDate) params.set('from', fromDate)
       if (toDate) params.set('to', toDate)
@@ -249,6 +521,8 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
           cache: 'no-store',
         }
       )
+
+      if (requestId !== requestRef.current) return
 
       if (response.status === 401) {
         onLogout?.()
@@ -265,37 +539,26 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
 
       const result = await response.json()
 
+      if (requestId !== requestRef.current) return
+
       if (!result.success) {
-        throw new Error(
-          result.message || 'Software report request failed.'
-        )
+        throw new Error(result.message || 'Software report request failed.')
       }
 
-      setSoftwareData(
-        Array.isArray(result.data) ? result.data : []
-      )
-
+      setSoftwareData(Array.isArray(result.data) ? result.data : [])
       setSoftwareSummary(result.summary || EMPTY_SOFTWARE_SUMMARY)
     } catch (err) {
-      console.error('CPCM Software Report Error:', err)
+      if (requestId !== requestRef.current) return
 
+      console.error('CPCM Software Report Error:', err)
       setError(err.message || 'Unable to load Software Deployment Report.')
     } finally {
-      setReportLoading(false)
+      if (requestId === requestRef.current) setReportLoading(false)
     }
-  }, [
-    authToken,
-    getHeaders,
-    search,
-    statusFilter,
-    fromDate,
-    toDate,
-    onLogout,
-  ])
+  }, [authToken, getHeaders, debouncedSearch, statusFilter, fromDate, toDate, onLogout])
 
   // ==========================================
-  // LOAD FILE SHARING REPORT
-  // Main PC -> Lab PCs
+  // LOAD FILE SHARING REPORT (Main PC -> Lab PCs)
   // ==========================================
 
   const loadFileSharingReport = useCallback(async () => {
@@ -304,17 +567,18 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       return
     }
 
+    const requestId = ++requestRef.current
+
     setReportLoading(true)
     setError('')
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/file-distribution/history`,
-        {
-          headers: getHeaders(),
-          cache: 'no-store',
-        }
-      )
+      const response = await fetch(`${API_URL}/api/file-distribution/history`, {
+        headers: getHeaders(),
+        cache: 'no-store',
+      })
+
+      if (requestId !== requestRef.current) return
 
       if (response.status === 401) {
         onLogout?.()
@@ -324,12 +588,12 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       if (!response.ok) {
         const result = await response.json().catch(() => ({}))
 
-        throw new Error(
-          result.message || 'Unable to load File Sharing Report.'
-        )
+        throw new Error(result.message || 'Unable to load File Sharing Report.')
       }
 
       const result = await response.json()
+
+      if (requestId !== requestRef.current) return
 
       if (!result.success) {
         throw new Error(
@@ -337,51 +601,39 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
         )
       }
 
-      setSharingData(
-        Array.isArray(result.transfers)
-          ? result.transfers
-          : []
-      )
+      setSharingData(Array.isArray(result.transfers) ? result.transfers : [])
     } catch (err) {
-      console.error('CPCM File Sharing Report Error:', err)
+      if (requestId !== requestRef.current) return
 
+      console.error('CPCM File Sharing Report Error:', err)
       setError(err.message || 'Unable to load File Sharing Report.')
     } finally {
-      setReportLoading(false)
+      if (requestId === requestRef.current) setReportLoading(false)
     }
   }, [authToken, getHeaders, onLogout])
 
   // ==========================================
-  // LOAD FILE RECEIVING REPORT
-  // Lab PCs -> Main PC
+  // LOAD FILE RECEIVING REPORT (Lab PCs -> Main PC)
   // ==========================================
 
   const loadFileReceivingReport = useCallback(() => {
+    const requestId = ++requestRef.current
+
     setReportLoading(true)
     setError('')
 
     try {
-      const storedHistory = localStorage.getItem(
-        RECEIVED_HISTORY_KEY
-      )
+      const storedHistory = localStorage.getItem(RECEIVED_HISTORY_KEY)
+      const parsedHistory = storedHistory ? JSON.parse(storedHistory) : []
 
-      const parsedHistory = storedHistory
-        ? JSON.parse(storedHistory)
-        : []
-
-      setReceivingData(
-        Array.isArray(parsedHistory) ? parsedHistory : []
-      )
+      setReceivingData(Array.isArray(parsedHistory) ? parsedHistory : [])
     } catch (err) {
       console.error('CPCM File Receiving History Error:', err)
 
       setReceivingData([])
-
-      setError(
-        'Unable to read File Receiving history from this browser.'
-      )
+      setError('Unable to read File Receiving history from this browser.')
     } finally {
-      setReportLoading(false)
+      if (requestId === requestRef.current) setReportLoading(false)
     }
   }, [])
 
@@ -406,18 +658,6 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     loadFileSharingReport,
     loadFileReceivingReport,
   ])
-
-  // ==========================================
-  // TABLE OPTIONS
-  // ==========================================
-
-  const tableOptions = useMemo(() => {
-    const values = reportData
-      .map((pc) => pc.assigned_table)
-      .filter(Boolean)
-
-    return [...new Set(values)].sort()
-  }, [reportData])
 
   // ==========================================
   // REPORT COLUMNS
@@ -450,11 +690,10 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     { key: 'completed_at', label: 'Completed At' },
   ]
 
-  // Message column removed from File Sharing Report.
   const sharingColumns = [
     { key: 'id', label: 'Transfer ID' },
     { key: 'original_filename', label: 'File Name' },
-    { key: 'file_size', label: 'File Size (Bytes)' },
+    { key: 'file_size', label: 'File Size' },
     { key: 'pc_id', label: 'Destination PC ID' },
     { key: 'pc_name', label: 'Destination PC Name' },
     { key: 'ip_address', label: 'IP Address' },
@@ -466,7 +705,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   const receivingColumns = [
     { key: 'file_name', label: 'File Name' },
     { key: 'file_path', label: 'File Path' },
-    { key: 'size', label: 'File Size (Bytes)' },
+    { key: 'size', label: 'File Size' },
     { key: 'pc_id', label: 'Source PC ID' },
     { key: 'pc_name', label: 'Source PC Name' },
     { key: 'status', label: 'Receiving Status' },
@@ -474,7 +713,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   ]
 
   // ==========================================
-  // ACTIVE REPORT DATA
+  // ACTIVE REPORT CONFIG
   // ==========================================
 
   const reportConfig = {
@@ -493,7 +732,8 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       columns: softwareColumns,
       data: softwareData,
       icon: Package,
-      description: 'Software installation requests and PC-wise deployment status.',
+      description:
+        'Software installation requests and PC-wise deployment status.',
     },
 
     sharing: {
@@ -519,9 +759,10 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   const reportTitle = config.title
   const filePrefix = config.prefix
   const currentColumns = config.columns
+  const ReportIcon = config.icon
 
   // ==========================================
-  // FILE REPORT FILTERING
+  // FILE REPORT FILTERING (client side)
   // ==========================================
 
   const currentData = useMemo(() => {
@@ -531,8 +772,8 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       const keyword = search.trim().toLowerCase()
 
       if (keyword) {
-        data = data.filter((item) => {
-          const searchableValues = [
+        data = data.filter((item) =>
+          [
             item.original_filename,
             item.file_name,
             item.file_path,
@@ -540,12 +781,10 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
             item.pc_id,
             item.ip_address,
             item.status,
-          ]
-
-          return searchableValues.some((value) =>
+          ].some((value) =>
             String(value ?? '').toLowerCase().includes(keyword)
           )
-        })
+        )
       }
 
       if (statusFilter !== 'all') {
@@ -556,9 +795,8 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
 
       if (fromDate || toDate) {
         data = data.filter((item) => {
-          const dateValue = activeReport === 'sharing'
-            ? item.created_at
-            : item.received_at
+          const dateValue =
+            activeReport === 'sharing' ? item.created_at : item.received_at
 
           if (!dateValue) return false
 
@@ -566,7 +804,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
 
           if (Number.isNaN(date.getTime())) return false
 
-          const dateOnly = date.toISOString().slice(0, 10)
+          const dateOnly = toDateKey(date)
 
           if (fromDate && dateOnly < fromDate) return false
           if (toDate && dateOnly > toDate) return false
@@ -577,14 +815,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     }
 
     return data
-  }, [
-    config.data,
-    activeReport,
-    search,
-    statusFilter,
-    fromDate,
-    toDate,
-  ])
+  }, [config.data, activeReport, search, statusFilter, fromDate, toDate])
 
   // ==========================================
   // CURRENT SUMMARY
@@ -595,185 +826,124 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     if (activeReport === 'software') return softwareSummary
 
     return getFileSummary(currentData)
-  }, [
-    activeReport,
-    summary,
-    softwareSummary,
-    currentData,
-  ])
+  }, [activeReport, summary, softwareSummary, currentData])
 
   // ==========================================
   // SUMMARY CARDS
   // ==========================================
 
-  const pcSummaryCards = [
-    {
-      label: 'Total PCs',
-      value: summary.total,
-      icon: Monitor,
-      color: 'text-blue-600',
-      background: 'bg-blue-50',
-      description: 'Registered computers',
-    },
-    {
-      label: 'Online PCs',
-      value: summary.online,
-      icon: MonitorCheck,
-      color: 'text-emerald-600',
-      background: 'bg-emerald-50',
-      description: 'Currently online',
-    },
-    {
-      label: 'Offline PCs',
-      value: summary.offline,
-      icon: MonitorX,
-      color: 'text-rose-600',
-      background: 'bg-rose-50',
-      description: 'Currently offline',
-    },
-    {
-      label: 'Other Status',
-      value: summary.other,
-      icon: Server,
-      color: 'text-amber-600',
-      background: 'bg-amber-50',
-      description: 'Unknown or other',
-    },
-  ]
-
-  const softwareSummaryCards = [
-    {
-      label: 'Total Deployments',
-      value: softwareSummary.total,
-      icon: Package,
-      color: 'text-blue-600',
-      background: 'bg-blue-50',
-      description: 'Total installation targets',
-    },
-    {
-      label: 'Successful',
-      value: softwareSummary.success,
-      icon: CheckCircle2,
-      color: 'text-emerald-600',
-      background: 'bg-emerald-50',
-      description: 'Successfully installed',
-    },
-    {
-      label: 'Failed',
-      value: softwareSummary.failed,
-      icon: XCircle,
-      color: 'text-rose-600',
-      background: 'bg-rose-50',
-      description: 'Installation failed',
-    },
-    {
-      label: 'Pending',
-      value: softwareSummary.pending,
-      icon: Clock3,
-      color: 'text-amber-600',
-      background: 'bg-amber-50',
-      description: 'Waiting or in progress',
-    },
-  ]
-
-  const fileSummaryCards = [
-    {
-      label: 'Total Records',
-      value: currentSummary.total,
-      icon: File,
-      color: 'text-blue-600',
-      background: 'bg-blue-50',
-      description: 'Total file records',
-    },
-    {
-      label: 'Successful',
-      value: currentSummary.success,
-      icon: CheckCircle2,
-      color: 'text-emerald-600',
-      background: 'bg-emerald-50',
-      description: 'Completed operations',
-    },
-    {
-      label: 'Failed',
-      value: currentSummary.failed,
-      icon: XCircle,
-      color: 'text-rose-600',
-      background: 'bg-rose-50',
-      description: 'Failed operations',
-    },
-    {
-      label: 'Pending',
-      value: currentSummary.pending,
-      icon: Clock3,
-      color: 'text-amber-600',
-      background: 'bg-amber-50',
-      description: 'Pending operations',
-    },
-  ]
-
-  const currentSummaryCards = activeReport === 'pcs'
-    ? pcSummaryCards
-    : activeReport === 'software'
-      ? softwareSummaryCards
-      : fileSummaryCards
-
-  // ==========================================
-  // STATUS BADGES
-  // ==========================================
-
-  const StatusBadge = ({ status }) => {
-    const value = normalizeStatus(status)
-
-    const styles = {
-      online: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      offline: 'bg-rose-50 text-rose-700 border-rose-200',
-      unknown: 'bg-amber-50 text-amber-700 border-amber-200',
+  const summaryCards = useMemo(() => {
+    if (activeReport === 'pcs') {
+      return [
+        {
+          label: 'Total PCs',
+          value: summary.total,
+          icon: Monitor,
+          color: 'blue',
+          description: 'Registered computers',
+        },
+        {
+          label: 'Online PCs',
+          value: summary.online,
+          icon: MonitorCheck,
+          color: 'green',
+          description: 'Currently online',
+        },
+        {
+          label: 'Offline PCs',
+          value: summary.offline,
+          icon: MonitorX,
+          color: 'red',
+          description: 'Currently offline',
+        },
+        {
+          label: 'Other Status',
+          value: summary.other,
+          icon: CircleHelp,
+          color: 'amber',
+          description: 'Unknown or other',
+        },
+      ]
     }
 
-    const icons = {
-      online: Wifi,
-      offline: WifiOff,
-      unknown: Server,
+    if (activeReport === 'software') {
+      return [
+        {
+          label: 'Total Deployments',
+          value: softwareSummary.total,
+          icon: Package,
+          color: 'blue',
+          description: 'Total installation targets',
+        },
+        {
+          label: 'Successful',
+          value: softwareSummary.success,
+          icon: CheckCircle2,
+          color: 'green',
+          description: 'Successfully installed',
+        },
+        {
+          label: 'Failed',
+          value: softwareSummary.failed,
+          icon: XCircle,
+          color: 'red',
+          description: 'Installation failed',
+        },
+        {
+          label: 'Pending',
+          value: softwareSummary.pending,
+          icon: Clock3,
+          color: 'amber',
+          description: 'Waiting or in progress',
+        },
+      ]
     }
 
-    const Icon = icons[value] || Server
+    return [
+      {
+        label: 'Total Records',
+        value: currentSummary.total,
+        icon: File,
+        color: 'blue',
+        description: 'Total file records',
+      },
+      {
+        label: 'Successful',
+        value: currentSummary.success,
+        icon: CheckCircle2,
+        color: 'green',
+        description: 'Completed operations',
+      },
+      {
+        label: 'Failed',
+        value: currentSummary.failed,
+        icon: XCircle,
+        color: 'red',
+        description: 'Failed operations',
+      },
+      {
+        label: 'Pending',
+        value: currentSummary.pending,
+        icon: Clock3,
+        color: 'amber',
+        description: 'Pending operations',
+      },
+    ]
+  }, [activeReport, summary, softwareSummary, currentSummary])
 
-    return (
-      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${styles[value] || styles.unknown}`}>
-        <Icon size={12} />
-        {value.charAt(0).toUpperCase() + value.slice(1)}
-      </span>
-    )
+  const pcStatusCounts = {
+    all: summary.total,
+    online: summary.online,
+    offline: summary.offline,
+    unknown: summary.other,
   }
 
-  const OperationStatusBadge = ({ status }) => {
-    const value = normalizeStatus(status)
-
-    let style = 'bg-amber-50 text-amber-700 border-amber-200'
-    let Icon = Clock3
-
-    if (
-      ['success', 'completed', 'installed', 'received', 'sent'].includes(value)
-    ) {
-      style = 'bg-emerald-50 text-emerald-700 border-emerald-200'
-      Icon = CheckCircle2
-    } else if (['failed', 'error'].includes(value)) {
-      style = 'bg-rose-50 text-rose-700 border-rose-200'
-      Icon = XCircle
-    } else if (
-      ['installing', 'running', 'processing', 'in_progress'].includes(value)
-    ) {
-      style = 'bg-blue-50 text-blue-700 border-blue-200'
-      Icon = RefreshCw
-    }
-
-    return (
-      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${style}`}>
-        <Icon size={12} />
-        {value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ')}
-      </span>
-    )
-  }
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    statusFilter !== 'all' ||
+    tableFilter !== 'all' ||
+    Boolean(fromDate) ||
+    Boolean(toDate)
 
   // ==========================================
   // EXPORT DATA FORMATTING
@@ -782,26 +952,13 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   const getExportValue = (row, column) => {
     const value = row[column.key]
 
-    if (value === null || value === undefined || value === '') {
-      return ''
-    }
+    if (column.key === 'position_slot') return formatSlot(value)
+    if (column.key === 'assigned_table') return value || NOT_ASSIGNED
 
-    if (
-      [
-        'last_seen',
-        'requested_at',
-        'started_at',
-        'completed_at',
-        'created_at',
-        'received_at',
-      ].includes(column.key)
-    ) {
-      return formatDate(value)
-    }
+    if (value === null || value === undefined || value === '') return ''
 
-    if (['file_size', 'size'].includes(column.key)) {
-      return formatFileSize(value)
-    }
+    if (DATE_KEYS.includes(column.key)) return formatDate(value)
+    if (SIZE_KEYS.includes(column.key)) return formatFileSize(value)
 
     return value
   }
@@ -832,7 +989,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
         { Metric: 'Total Records', Value: currentData.length },
 
         ...Object.entries(currentSummary).map(([key, value]) => ({
-          Metric: key.charAt(0).toUpperCase() + key.slice(1),
+          Metric: capitalize(key),
           Value: value ?? 0,
         })),
 
@@ -852,10 +1009,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       const summarySheet = XLSX.utils.json_to_sheet(summaryRows)
       const detailsSheet = XLSX.utils.json_to_sheet(details)
 
-      summarySheet['!cols'] = [
-        { wch: 24 },
-        { wch: 32 },
-      ]
+      summarySheet['!cols'] = [{ wch: 24 }, { wch: 32 }]
 
       detailsSheet['!cols'] = currentColumns.map((column) => ({
         wch: Math.max(column.label.length + 4, 18),
@@ -865,10 +1019,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
         detailsSheet['!autofilter'] = {
           ref: XLSX.utils.encode_range({
             s: { r: 0, c: 0 },
-            e: {
-              r: details.length,
-              c: currentColumns.length - 1,
-            },
+            e: { r: details.length, c: currentColumns.length - 1 },
           }),
         }
       }
@@ -876,10 +1027,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       XLSX.utils.book_append_sheet(workbook, summarySheet, 'Summary')
       XLSX.utils.book_append_sheet(workbook, detailsSheet, 'Report Details')
 
-      XLSX.writeFile(
-        workbook,
-        `${filePrefix}_${today()}.xlsx`
-      )
+      XLSX.writeFile(workbook, `${filePrefix}_${today()}.xlsx`)
     } catch (err) {
       console.error('Excel Export Error:', err)
       setError('Unable to export Excel report.')
@@ -905,6 +1053,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       })
 
       const pageWidth = doc.internal.pageSize.getWidth()
+      const pageHeight = doc.internal.pageSize.getHeight()
 
       doc.setFillColor(15, 35, 70)
       doc.rect(0, 0, pageWidth, 38, 'F')
@@ -926,18 +1075,11 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(9)
 
-      doc.text(
-        `Generated: ${new Date().toLocaleString()}`,
-        14,
-        46
-      )
+      doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 46)
 
-      doc.text(
-        `Total Records: ${currentData.length}`,
-        pageWidth - 14,
-        46,
-        { align: 'right' }
-      )
+      doc.text(`Total Records: ${currentData.length}`, pageWidth - 14, 46, {
+        align: 'right',
+      })
 
       const summaryY = 56
 
@@ -949,9 +1091,9 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       const summaryEntries = Object.entries(currentSummary)
       const cardGap = 5
 
-      const cardWidth = (
-        pageWidth - 28 - cardGap * (summaryEntries.length - 1)
-      ) / summaryEntries.length
+      const cardWidth =
+        (pageWidth - 28 - cardGap * (summaryEntries.length - 1)) /
+        summaryEntries.length
 
       summaryEntries.forEach(([key, value], index) => {
         const x = 14 + index * (cardWidth + cardGap)
@@ -963,12 +1105,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
         doc.setFont('helvetica', 'normal')
         doc.setFontSize(8)
         doc.setTextColor(90, 100, 115)
-
-        doc.text(
-          key.charAt(0).toUpperCase() + key.slice(1),
-          x + 4,
-          y + 6
-        )
+        doc.text(capitalize(key), x + 4, y + 6)
 
         doc.setFont('helvetica', 'bold')
         doc.setFontSize(13)
@@ -982,34 +1119,24 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
       doc.setFontSize(8)
       doc.setTextColor(90, 100, 115)
 
-      const filterText = activeReport === 'pcs'
-        ? `Search: ${search || 'All'} | Status: ${statusFilter} | Table: ${tableFilter}`
-        : `Search: ${search || 'All'} | Status: ${statusFilter} | From: ${fromDate || 'All'} | To: ${toDate || 'All'}`
+      const filterText =
+        activeReport === 'pcs'
+          ? `Search: ${search || 'All'} | Status: ${statusFilter} | Table: ${tableFilter}`
+          : `Search: ${search || 'All'} | Status: ${statusFilter} | From: ${fromDate || 'All'} | To: ${toDate || 'All'}`
 
       doc.text(filterText, 14, filterY)
 
-      const tableHead = [
-        currentColumns.map((column) => column.label),
-      ]
-
-      const tableBody = currentData.map((row) =>
-        currentColumns.map((column) => {
-          const value = getExportValue(row, column)
-          return value === '' ? 'N/A' : String(value)
-        })
-      )
-
       autoTable(doc, {
-        head: tableHead,
-        body: tableBody,
+        head: [currentColumns.map((column) => column.label)],
+        body: currentData.map((row) =>
+          currentColumns.map((column) => {
+            const value = getExportValue(row, column)
+            return value === '' ? 'N/A' : String(value)
+          })
+        ),
         startY: filterY + 7,
         theme: 'grid',
-
-        margin: {
-          left: 14,
-          right: 14,
-          bottom: 17,
-        },
+        margin: { left: 14, right: 14, bottom: 17 },
 
         styles: {
           font: 'helvetica',
@@ -1031,29 +1158,27 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
         alternateRowStyles: {
           fillColor: [245, 248, 252],
         },
-
-        didDrawPage: () => {
-          const pageHeight = doc.internal.pageSize.getHeight()
-          const pageNumber = doc.internal.getCurrentPageInfo().pageNumber
-          const totalPages = doc.internal.getNumberOfPages()
-
-          doc.setFontSize(8)
-          doc.setTextColor(120, 130, 145)
-
-          doc.text(
-            'CPCM - Centralized PC Management System',
-            14,
-            pageHeight - 8
-          )
-
-          doc.text(
-            `Page ${pageNumber} of ${totalPages}`,
-            pageWidth - 14,
-            pageHeight - 8,
-            { align: 'right' }
-          )
-        },
       })
+
+      // Footer is drawn after the table so "Page X of Y" has the real total.
+      const totalPages = doc.internal.getNumberOfPages()
+
+      for (let page = 1; page <= totalPages; page += 1) {
+        doc.setPage(page)
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(8)
+        doc.setTextColor(120, 130, 145)
+
+        doc.text(
+          'CPCM - Centralized PC Management System',
+          14,
+          pageHeight - 8
+        )
+
+        doc.text(`Page ${page} of ${totalPages}`, pageWidth - 14, pageHeight - 8, {
+          align: 'right',
+        })
+      }
 
       doc.save(`${filePrefix}_${today()}.pdf`)
     } catch (err) {
@@ -1065,7 +1190,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   }
 
   // ==========================================
-  // REPORT REFRESH
+  // REFRESH / CHANGE REPORT
   // ==========================================
 
   const handleRefresh = () => {
@@ -1081,18 +1206,26 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     }
   }
 
-  // ==========================================
-  // CHANGE REPORT
-  // ==========================================
-
   const changeReport = (report) => {
+    if (report === activeReport) return
+
     setActiveReport(report)
     setSearch('')
+    setDebouncedSearch('')
     setStatusFilter('all')
     setTableFilter('all')
     setFromDate('')
     setToDate('')
     setError('')
+  }
+
+  const clearFilters = () => {
+    setSearch('')
+    setDebouncedSearch('')
+    setStatusFilter('all')
+    setTableFilter('all')
+    setFromDate('')
+    setToDate('')
   }
 
   // ==========================================
@@ -1103,43 +1236,56 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     const value = row[column.key]
 
     if (column.key === 'status') {
-      if (activeReport === 'pcs') {
-        return <StatusBadge status={value} />
-      }
-
-      return <OperationStatusBadge status={value} />
+      return activeReport === 'pcs' ? (
+        <PCStatusBadge status={value} />
+      ) : (
+        <OperationStatusBadge status={value} />
+      )
     }
 
-    if (
-      [
-        'last_seen',
-        'requested_at',
-        'started_at',
-        'completed_at',
-        'created_at',
-        'received_at',
-      ].includes(column.key)
-    ) {
+    if (column.key === 'position_slot') {
+      return <SlotBadge label={formatSlot(value)} />
+    }
+
+    if (column.key === 'assigned_table') {
       return (
-        <span className="whitespace-nowrap text-xs text-slate-500">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-slate-500 dark:text-slate-400">
+          <LayoutGrid size={14} className="shrink-0 text-blue-500" />
+          {value || NOT_ASSIGNED}
+        </span>
+      )
+    }
+
+    if (DATE_KEYS.includes(column.key)) {
+      return (
+        <span className="whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">
           {formatDate(value)}
         </span>
       )
     }
 
-    if (['file_size', 'size'].includes(column.key)) {
+    if (SIZE_KEYS.includes(column.key)) {
       return (
-        <span className="whitespace-nowrap text-xs font-medium text-slate-600">
+        <span className="whitespace-nowrap text-xs font-medium text-slate-600 dark:text-slate-300">
           {formatFileSize(value)}
         </span>
       )
     }
 
-    if (
-      ['pc_id', 'display_id', 'target_id', 'id'].includes(column.key)
-    ) {
+    if (ID_KEYS.includes(column.key)) {
       return (
-        <span className="font-mono text-xs text-slate-600">
+        <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-200">
+          {value ?? 'N/A'}
+        </span>
+      )
+    }
+
+    if (column.key === 'pc_name') {
+      return (
+        <span
+          title={String(value ?? '')}
+          className="block max-w-[240px] truncate text-sm font-semibold text-slate-800 dark:text-slate-200"
+        >
           {value ?? 'N/A'}
         </span>
       )
@@ -1148,7 +1294,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
     return (
       <span
         title={String(value ?? '')}
-        className="block max-w-[240px] truncate text-xs text-slate-600"
+        className="block max-w-[240px] truncate text-sm text-slate-500 dark:text-slate-400"
       >
         {value ?? 'N/A'}
       </span>
@@ -1159,38 +1305,61 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
   // MAIN UI
   // ==========================================
 
-  const ReportIcon = config.icon
+  const reportTabs = [
+    { key: 'pcs', label: 'PC Management Report', icon: Monitor },
+    { key: 'software', label: 'Software Deployment Report', icon: Package },
+    { key: 'sharing', label: 'File Sharing Report', icon: Send },
+    { key: 'receiving', label: 'File Receiving Report', icon: Inbox },
+  ]
+
+  const searchPlaceholder =
+    activeReport === 'pcs'
+      ? 'Search PC name, IP address, OS...'
+      : activeReport === 'software'
+        ? 'Search software, version, PC name or ID...'
+        : 'Search file name, PC name, PC ID...'
+
+  const dateLabel =
+    activeReport === 'software'
+      ? 'Requested Date'
+      : activeReport === 'sharing'
+        ? 'Sent Date'
+        : 'Received Date'
+
+  const recordLabel =
+    activeReport === 'pcs'
+      ? 'PC records'
+      : activeReport === 'software'
+        ? 'deployment records'
+        : 'file records'
 
   return (
-    <div className="space-y-6">
-
+    <main className="min-w-0 space-y-6 bg-slate-50 p-4 text-slate-800 sm:p-6 lg:p-7 dark:bg-slate-900 dark:text-slate-200">
       {/* PAGE HEADER */}
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
             <ChartNoAxesCombined size={23} />
           </div>
 
           <div>
-            <h1 className="text-xl font-bold text-slate-900">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               Reports & Analytics
             </h1>
 
-            <p className="mt-0.5 text-sm text-slate-500">
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               View and analyze centralized PC management data.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-
           <button
             type="button"
             onClick={handleRefresh}
             disabled={reportLoading || refreshing}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className={secondaryButton}
           >
             <RefreshCw
               size={16}
@@ -1203,7 +1372,7 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
             type="button"
             onClick={exportExcel}
             disabled={reportLoading || exportLoading || !currentData.length}
-            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+            className={excelButton}
           >
             <FileSpreadsheet size={16} />
             {exportLoading ? 'Exporting...' : 'Export Excel'}
@@ -1213,25 +1382,28 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
             type="button"
             onClick={exportPDF}
             disabled={reportLoading || exportLoading || !currentData.length}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className={primaryButton}
           >
             <FileText size={16} />
             Export PDF
           </button>
-
         </div>
-      </div>
+      </section>
 
       {/* ERROR */}
 
       {error && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          <span>{error}</span>
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+        >
+          <p>{error}</p>
 
           <button
             type="button"
             onClick={() => setError('')}
             aria-label="Dismiss error"
+            className="rounded p-1 hover:bg-rose-100 dark:hover:bg-rose-500/20"
           >
             <X size={17} />
           </button>
@@ -1240,178 +1412,125 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
 
       {/* REPORT TABS */}
 
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+      <nav
+        aria-label="Report type"
+        className={`${cardClass} flex flex-wrap gap-2 p-2`}
+      >
+        {reportTabs.map((tab) => {
+          const TabIcon = tab.icon
+          const active = activeReport === tab.key
 
-        <button
-          type="button"
-          onClick={() => changeReport('pcs')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            activeReport === 'pcs'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Monitor size={17} />
-          PC Management Report
-        </button>
-
-        <button
-          type="button"
-          onClick={() => changeReport('software')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            activeReport === 'software'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Package size={17} />
-          Software Deployment Report
-        </button>
-
-        <button
-          type="button"
-          onClick={() => changeReport('sharing')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            activeReport === 'sharing'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Send size={17} />
-          File Sharing Report
-        </button>
-
-        <button
-          type="button"
-          onClick={() => changeReport('receiving')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            activeReport === 'receiving'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Inbox size={17} />
-          File Receiving Report
-        </button>
-
-      </div>
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => changeReport(tab.key)}
+              aria-pressed={active}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${
+                active
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              <TabIcon size={17} />
+              {tab.label}
+            </button>
+          )
+        })}
+      </nav>
 
       {/* SUMMARY CARDS */}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-
-        {currentSummaryCards.map((card) => {
-          const Icon = card.icon
-
-          return (
-            <div
-              key={card.label}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
-            >
-              <div className="flex items-start justify-between">
-
-                <div>
-                  <p className="text-sm font-medium text-slate-500">
-                    {card.label}
-                  </p>
-
-                  <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900">
-                    {card.value}
-                  </p>
-
-                  <p className="mt-1 text-xs text-slate-400">
-                    {card.description}
-                  </p>
-                </div>
-
-                <div className={`flex h-11 w-11 items-center justify-center rounded-xl ${card.background} ${card.color}`}>
-                  <Icon size={22} />
-                </div>
-
-              </div>
-            </div>
-          )
-        })}
-
-      </div>
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {summaryCards.map((card) => (
+          <SummaryCard
+            key={card.label}
+            title={card.label}
+            count={card.value}
+            description={card.description}
+            icon={card.icon}
+            color={card.color}
+          />
+        ))}
+      </section>
 
       {/* REPORT SECTION */}
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <section className={`${cardClass} overflow-hidden`}>
+        {/* SECTION HEADER + FILTERS */}
 
-        {/* SECTION HEADER */}
+        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:px-6 dark:border-slate-700">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
+                <ReportIcon size={22} />
+              </div>
 
-        <div className="flex flex-col gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {reportTitle}
+                </h2>
 
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-              <ReportIcon size={19} className="text-blue-600" />
-              {reportTitle}
-            </h2>
-
-            <p className="mt-1 text-xs text-slate-500">
-              {config.description}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-            <CalendarDays size={15} />
-            Generated: {new Date().toLocaleDateString()}
-          </div>
-
-        </div>
-
-        {/* FILTERS */}
-
-        <div className="flex flex-col gap-3 border-b border-slate-100 bg-slate-50/70 p-4">
-
-          <div className="flex flex-col gap-3 lg:flex-row">
-
-            <div className="relative min-w-0 flex-1">
-
-              <Search
-                size={17}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-
-              <input
-                type="text"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={
-                  activeReport === 'pcs'
-                    ? 'Search PC name, IP address, OS...'
-                    : activeReport === 'software'
-                      ? 'Search software name, version, PC name or ID...'
-                      : 'Search file name, PC name, PC ID...'
-                }
-                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-4 text-sm text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-              />
-
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                  {config.description}
+                </p>
+              </div>
             </div>
 
-            <div className="relative">
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="relative">
+                <Search
+                  size={17}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
 
-              <Filter
-                size={14}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-              />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={searchPlaceholder}
+                  aria-label="Search report"
+                  className={`${inputClass} pl-10 sm:w-72`}
+                />
+              </div>
 
-              <select
-                value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value)}
-                className="h-10 min-w-[145px] appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-8 text-sm text-slate-700 outline-none focus:border-blue-400"
-              >
-                <option value="all">All Status</option>
+              {activeReport === 'pcs' ? (
+                <>
+                  <StatusFilter
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                    counts={pcStatusCounts}
+                  />
 
-                {activeReport === 'pcs' ? (
-                  <>
-                    <option value="online">Online</option>
-                    <option value="offline">Offline</option>
-                    <option value="unknown">Unknown</option>
-                  </>
-                ) : (
-                  <>
+                  <select
+                    value={tableFilter}
+                    onChange={(event) => setTableFilter(event.target.value)}
+                    aria-label="Filter by table"
+                    className={`${inputClass} sm:w-44`}
+                  >
+                    <option value="all">All Tables</option>
+
+                    {knownTables.map((table) => (
+                      <option key={table} value={table}>
+                        {table}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <div className="relative">
+                  <Filter
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+
+                  <select
+                    value={statusFilter}
+                    onChange={(event) => setStatusFilter(event.target.value)}
+                    aria-label="Filter by status"
+                    className={`${inputClass} pl-9 sm:w-44`}
+                  >
+                    <option value="all">All Status</option>
                     <option value="success">Success</option>
                     <option value="completed">Completed</option>
                     <option value="installed">Installed</option>
@@ -1421,55 +1540,29 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
                     <option value="error">Error</option>
                     <option value="pending">Pending</option>
                     <option value="installing">Installing</option>
-                  </>
-                )}
-
-              </select>
+                  </select>
+                </div>
+              )}
             </div>
-
-            {activeReport === 'pcs' && (
-              <select
-                value={tableFilter}
-                onChange={(event) => setTableFilter(event.target.value)}
-                className="h-10 min-w-[145px] rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-blue-400"
-              >
-                <option value="all">All Tables</option>
-
-                {tableOptions.map((table) => (
-                  <option key={table} value={table}>
-                    {table}
-                  </option>
-                ))}
-              </select>
-            )}
-
           </div>
 
           {/* DATE FILTER */}
 
-          {(activeReport === 'software' ||
-            activeReport === 'sharing' ||
-            activeReport === 'receiving') && (
+          {activeReport !== 'pcs' && (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                 <CalendarDays size={15} />
-
-                {activeReport === 'software'
-                  ? 'Requested Date'
-                  : activeReport === 'sharing'
-                    ? 'Sent Date'
-                    : 'Received Date'}
+                {dateLabel}
               </div>
 
               <div className="flex flex-wrap gap-2">
-
                 <input
                   type="date"
                   value={fromDate}
+                  max={toDate || undefined}
                   onChange={(event) => setFromDate(event.target.value)}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-blue-400"
                   aria-label="From date"
+                  className={`${inputClass} !w-auto`}
                 />
 
                 <input
@@ -1477,8 +1570,8 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
                   value={toDate}
                   min={fromDate || undefined}
                   onChange={(event) => setToDate(event.target.value)}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-blue-400"
                   aria-label="To date"
+                  className={`${inputClass} !w-auto`}
                 />
 
                 {(fromDate || toDate) && (
@@ -1488,156 +1581,129 @@ function Reports({ refreshing = false, onRefresh, authToken, onLogout }) {
                       setFromDate('')
                       setToDate('')
                     }}
-                    className="inline-flex h-10 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                    className={secondaryButton}
                   >
-                    <X size={14} />
+                    <X size={15} />
                     Clear Dates
                   </button>
                 )}
-
               </div>
             </div>
           )}
-
         </div>
 
         {/* REPORT TABLE */}
 
-        <div className="overflow-x-auto">
+        {reportLoading ? (
+          <div className="flex items-center justify-center gap-3 px-5 py-12">
+            <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-200 border-t-blue-600" />
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Loading {reportTitle}...
+            </p>
+          </div>
+        ) : currentData.length === 0 ? (
+          <div className="px-5 py-12 text-center">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
+              <ReportIcon size={27} />
+            </div>
 
-          <table className="w-full min-w-[1000px] text-left">
+            <h3 className="font-semibold text-slate-800 dark:text-slate-200">
+              No records found
+            </h3>
 
-            <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/80">
+            <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">
+              {hasActiveFilters
+                ? 'Change the search or filters and try again.'
+                : 'There is no data available for this report yet.'}
+            </p>
 
-                {currentColumns.map((column) => (
-                  <th
-                    key={column.key}
-                    className="whitespace-nowrap px-4 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-500"
-                  >
-                    {column.label}
-                  </th>
-                ))}
-
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-100">
-
-              {reportLoading ? (
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className={`${secondaryButton} mt-4`}
+              >
+                <X size={16} />
+                Clear Filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[1000px] border-collapse text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
                 <tr>
-                  <td
-                    colSpan={currentColumns.length}
-                    className="px-5 py-12 text-center"
-                  >
-                    <div className="flex flex-col items-center gap-3 text-slate-500">
-                      <RefreshCw
-                        size={22}
-                        className="animate-spin text-blue-600"
-                      />
-
-                      <span className="text-sm">
-                        Loading {reportTitle}...
-                      </span>
-                    </div>
-                  </td>
+                  {currentColumns.map((column) => (
+                    <th
+                      key={column.key}
+                      scope="col"
+                      className="whitespace-nowrap px-3 py-3 font-semibold"
+                    >
+                      {column.label}
+                    </th>
+                  ))}
                 </tr>
-              ) : currentData.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={currentColumns.length}
-                    className="px-5 py-14 text-center"
-                  >
-                    <div className="flex flex-col items-center gap-2">
-                      <ReportIcon size={32} className="text-slate-300" />
+              </thead>
 
-                      <p className="text-sm font-semibold text-slate-700">
-                        No records found
-                      </p>
-
-                      <p className="text-xs text-slate-400">
-                        Try changing your search or filters.
-                      </p>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                currentData.map((row, index) => (
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                {currentData.map((row, index) => (
                   <tr
-                    key={
-                      row.id ??
-                      row.target_id ??
-                      `${activeReport}-${index}`
-                    }
-                    className="transition-colors hover:bg-blue-50/40"
+                    key={row.id ?? row.target_id ?? `${activeReport}-${index}`}
+                    className="transition-colors hover:bg-blue-50/50 dark:hover:bg-slate-700/40"
                   >
                     {currentColumns.map((column) => (
-                      <td
-                        key={column.key}
-                        className="px-4 py-4"
-                      >
+                      <td key={column.key} className={cellClass}>
                         {renderCell(row, column)}
                       </td>
                     ))}
                   </tr>
-                ))
-              )}
-
-            </tbody>
-          </table>
-        </div>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* TABLE FOOTER */}
 
-        <div className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
-
-          <p className="text-xs text-slate-500">
+        <div className="flex flex-col gap-2 border-t border-slate-100 px-5 py-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-slate-700">
+          <p className="text-slate-500 dark:text-slate-400">
             Showing{' '}
-            <span className="font-semibold text-slate-800">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">
               {currentData.length}
             </span>{' '}
-
-            {activeReport === 'pcs'
-              ? 'PC records'
-              : activeReport === 'software'
-                ? 'deployment records'
-                : 'file records'}
+            {recordLabel}
           </p>
 
-          <p className="text-xs text-slate-400">
-            CPCM · Centralized PC Management System
+          <p className="flex items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
+            <CalendarDays size={14} />
+            Generated: {new Date().toLocaleDateString()} · CPCM
           </p>
-
         </div>
-
-      </div>
+      </section>
 
       {/* FILE RECEIVING HISTORY NOTE */}
 
       {activeReport === 'receiving' && (
-        <div className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-
+        <div className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-500/20 dark:bg-blue-500/10">
           <HardDrive
             size={18}
-            className="mt-0.5 shrink-0 text-blue-600"
+            className="mt-0.5 shrink-0 text-blue-600 dark:text-blue-400"
           />
 
           <div>
-            <p className="text-sm font-semibold text-slate-800">
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
               File Receiving History
             </p>
 
-            <p className="mt-1 text-xs leading-5 text-slate-600">
+            <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
               This report reads the receiving history saved by the File
-              Distribution page in this browser. Only records saved in
-              the receiving history are displayed here.
+              Distribution page in this browser. Only records saved in the
+              receiving history are displayed here.
             </p>
           </div>
-
         </div>
       )}
-
-    </div>
+    </main>
   )
 }
 
